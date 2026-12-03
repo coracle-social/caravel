@@ -1,14 +1,15 @@
-import { createMemo, createResource, createSignal, For, onMount, Show } from "solid-js"
+import { createMemo, createSignal, For, onMount, Show } from "solid-js"
 import { useSearchParams } from "@solidjs/router"
 import { uniq } from "@welshman/lib"
-import { listModeration, listRelays, relayHost, type ModerationItem } from "@/shared/lib/api"
+import { listModeration, relayHost, type ModerationItem } from "@/shared/lib/api"
 import LoadingState from "@/shared/components/LoadingState"
-import ModerationListItem from "@/admin/components/ModerationListItem"
-import PageContainer from "@/shared/components/PageContainer"
+import Item from "@/admin/components/moderation/Item"
+import Page from "@/admin/components/Page"
 import SearchInput from "@/shared/components/SearchInput"
 import { fuzzySearch } from "@/shared/lib/search"
 import { useProfileMetadataMap } from "@/shared/lib/profiles"
 import { loaded } from "@/shared/lib/resource"
+import { relays } from "@/admin/lib/state"
 
 const TYPE_FILTERS = [
   {value: "all", label: "All"},
@@ -37,7 +38,7 @@ const startOfRange = (range: RangeValue) => {
 const itemKey = (item: ModerationItem) =>
   item.type === "upload" ? `${item.relay_id}:${item.data.sha256}` : `${item.relay_id}:${item.data.id}`
 
-export default function AdminModeration() {
+export default function Moderation() {
   const [items, setItems] = createSignal<ModerationItem[]>([])
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<unknown>()
@@ -46,7 +47,6 @@ export default function AdminModeration() {
   const [typeFilter, setTypeFilter] = createSignal<TypeFilter>("all")
   const [range, setRange] = createSignal<RangeValue>("1d")
   const [since, setSince] = createSignal<number | undefined>(startOfRange("1d"))
-  const [relays] = createResource(listRelays)
   const [searchParams, setSearchParams] = useSearchParams<{ relay?: string }>()
 
   // Bumped when the window changes, so a response for the old one is dropped.
@@ -141,10 +141,9 @@ export default function AdminModeration() {
       : "rounded-lg border border-transparent px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-100"
 
   return (
-    <PageContainer>
-      <h1 class="text-2xl font-bold text-gray-900 mb-6 py-2">Moderation</h1>
-
-      <div class="mb-6 space-y-3">
+    <Page title="Moderation" subtitle="Events and uploads on relays not owned by admins, newest first">
+      <div class="max-w-4xl space-y-6">
+      <div class="space-y-3">
         <SearchInput value={query()} onInput={setQuery} placeholder="Search content, author, or relay..." />
         <div class="flex flex-wrap items-center justify-between gap-y-2">
           <div class="flex items-center gap-1">
@@ -194,7 +193,7 @@ export default function AdminModeration() {
           <ul class="space-y-3">
             <For each={filtered()}>
               {(item) => (
-                <ModerationListItem
+                <Item
                   item={item}
                   relay={relaysById().get(item.relay_id)}
                   metadata={metadata()[item.data.pubkey]}
@@ -229,6 +228,7 @@ export default function AdminModeration() {
           </Show>
         </div>
       </Show>
-    </PageContainer>
+      </div>
+    </Page>
   )
 }

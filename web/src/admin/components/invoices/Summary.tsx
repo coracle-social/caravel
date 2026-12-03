@@ -8,7 +8,7 @@ import StatusBadge from "@/shared/components/StatusBadge"
 import { profileName, useProfileMetadata } from "@/shared/lib/profiles"
 import { formatDate, formatPeriod, formatUsd } from "@/shared/lib/format"
 
-export default function InvoiceDetailCard(props: { invoice: Invoice }) {
+export default function Summary(props: { invoice: Invoice }) {
   const metadata = useProfileMetadata(() => props.invoice.tenant_pubkey, { prime: false })
 
   return (

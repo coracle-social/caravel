@@ -89,6 +89,7 @@ pub fn routes() -> Vec<(&'static str, MethodRouter<Core>)> {
             "/relays",
             get(admin::list_relays).post(tenant::create_relay),
         ),
+        ("/relays/stats", get(admin::list_relay_stats)),
         (
             "/relays/{id}",
             get(tenant::get_relay).put(tenant::update_relay),
@@ -134,6 +135,7 @@ pub fn routes() -> Vec<(&'static str, MethodRouter<Core>)> {
         ("/relays/{id}/erase", post(tenant::erase_relay)),
         ("/relays/{id}/export", get(tenant::export_relay_data)),
         ("/relays/{id}/import", post(tenant::import_relay_data)),
+        ("/activity", get(admin::list_activity)),
         ("/invoices", get(admin::list_invoices)),
         ("/invoices/{id}", get(tenant::get_invoice)),
         ("/invoices/{id}/items", get(tenant::list_invoice_items)),

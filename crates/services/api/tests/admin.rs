@@ -1,5 +1,5 @@
-//! The admins' lists of every tenant, relay and invoice on the platform, a page
-//! at a time.
+//! The admins' lists of every tenant, relay, invoice and activity on the
+//! platform, a page at a time.
 
 mod common;
 
@@ -22,7 +22,8 @@ async fn an_admin_list_pages_back_from_the_newest() {
     api.core.clock.pin(NOW);
     let bearer = api.bearer(&api.admin).await;
 
-    let (mut tenants, mut relays, mut invoices) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut tenants, mut relays, mut invoices, mut activity) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for n in 0..3 {
         api.core.clock.pin(NOW + n);
         let tenant = api.create_tenant(&SecretKey::generate()).await;
@@ -40,17 +41,23 @@ async fn an_admin_list_pages_back_from_the_newest() {
         .expect("failed to create a relay");
 
         invoices.push(cut_invoice(&api, &tenant, &relay.id, NOW + n).await);
+        let created = hosting::relay_activity(&api.core, &relay.id)
+            .await
+            .expect("failed to read activity");
+        activity.push(created[0].id.clone());
         tenants.push(tenant);
         relays.push(relay.id);
     }
     tenants.reverse();
     relays.reverse();
     invoices.reverse();
+    activity.reverse();
 
     for (path, key, created) in [
         ("/tenants", "pubkey", &tenants),
         ("/relays", "id", &relays),
         ("/invoices", "id", &invoices),
+        ("/activity", "id", &activity),
     ] {
         let first = page(&api, &bearer, &format!("{path}?limit=2"), key).await;
         assert_eq!(first, created[..2], "{path}");

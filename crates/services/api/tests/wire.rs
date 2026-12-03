@@ -279,6 +279,7 @@ async fn a_tenant_and_its_invoices_read_back_in_the_shape_clients_expect() {
             "created_at",
             "nwc_error",
             "nwc_is_set",
+            "payouts_ready",
             "pubkey",
             "return_url",
             "stripe_customer_id",
@@ -287,6 +288,25 @@ async fn a_tenant_and_its_invoices_read_back_in_the_shape_clients_expect() {
         ]
     );
     assert_eq!(fetched.body["data"]["nwc_is_set"], false);
+    assert_eq!(fetched.body["data"]["payouts_ready"], false);
+
+    caravel_billing::tenants::commands::set_tenant_stripe_account(
+        api.core.db.pool(),
+        &tenant_pubkey,
+        "acct_ready",
+        true,
+    )
+    .await
+    .expect("failed to set the payout account");
+    let ready = api
+        .request(
+            "GET",
+            &format!("/tenants/{tenant_pubkey}"),
+            Some(&bearer),
+            None,
+        )
+        .await;
+    assert_eq!(ready.body["data"]["payouts_ready"], true);
 
     api.request(
         "POST",

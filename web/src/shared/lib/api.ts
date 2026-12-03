@@ -150,6 +150,8 @@ export type Tenant = {
   stripe_error: string | null
   churned_at: number | null
   banned_at: number | null
+  // Whether Stripe last said the tenant's payout account could take payouts.
+  payouts_ready: boolean
 }
 
 // Banned outranks delinquent (churned), which outranks active.
@@ -229,6 +231,15 @@ export type Activity = {
   relay_id: string
   snapshot: { plan_id: PlanId; status: RelayStatus }
   billed_at: number | null
+}
+
+// How a live relay is used, with `events` counting what it stored on each UTC day of a window, oldest first.
+export type RelayStats = {
+  relay_id: string
+  members: number
+  storage_bytes: number
+  last_event_at: number | null
+  events: number[]
 }
 
 export type Identity = {
@@ -439,8 +450,23 @@ export function createTenant(returnUrl: string) {
   return callApi<Tenant>("POST", "/tenants", { return_url: returnUrl })
 }
 
+// The most items an admin list page holds.
+const ADMIN_PAGE_SIZE = 100
+
+// Every item of an admin list, newest first, read a page at a time.
+async function listAll<T>(path: string, cursor: (item: T) => string): Promise<T[]> {
+  const items: T[] = []
+  for (;;) {
+    const last = items[items.length - 1]
+    const before = last ? `&before=${encodeURIComponent(cursor(last))}` : ""
+    const page = await callApi<T[]>("GET", `${path}?limit=${ADMIN_PAGE_SIZE}${before}`)
+    items.push(...page)
+    if (page.length < ADMIN_PAGE_SIZE) return items
+  }
+}
+
 export function listTenants() {
-  return callApi<Tenant[]>("GET", "/tenants")
+  return listAll<Tenant>("/tenants", tenant => tenant.pubkey)
 }
 
 export function getTenant(pubkey: string) {
@@ -474,11 +500,24 @@ export function updateTenant(pubkey: string, input: { nwc_url?: string }) {
 }
 
 export function listRelays() {
-  return callApi<Relay[]>("GET", "/relays")
+  return listAll<Relay>("/relays", relay => relay.id)
 }
 
 export function listInvoices() {
-  return callApi<Invoice[]>("GET", "/invoices")
+  return listAll<Invoice>("/invoices", invoice => invoice.id)
+}
+
+// A page of every relay's activity, newest first; the last item's id, as `before`, pages back.
+export function listActivity(params: { limit?: number; before?: string } = {}) {
+  const query = new URLSearchParams()
+  if (params.limit !== undefined) query.set("limit", String(params.limit))
+  if (params.before) query.set("before", params.before)
+  return callApi<Activity[]>("GET", `/activity?${query}`)
+}
+
+// Each live relay's figures, with events counted by UTC day from the day `since` falls on.
+export function getRelayStats(since: number) {
+  return callApi<RelayStats[]>("GET", `/relays/stats?since=${since}`)
 }
 
 export function getRelay(id: string) {
@@ -579,6 +618,11 @@ export function reactivateRelay(id: string) {
 // Ban a tenant, deleting their relays and voiding their open invoices.
 export function banTenant(pubkey: string) {
   return callApi<Tenant>("POST", `/tenants/${pubkey}/ban`)
+}
+
+// End every session a pubkey holds, which signs it out everywhere until it signs in again.
+export function revokeSessions(pubkey: string) {
+  return callApi<{ revoked: number }>("DELETE", `/sessions/${pubkey}`)
 }
 
 export function unbanTenant(pubkey: string) {

@@ -69,6 +69,7 @@ Operations (`crates/domain/operations`) is what the platform's operators need to
 
 - **Moderation** — the feed of events and uploads moderated relays saw, for admins to review.
 - **Sessions** — web sessions for tenants and admins.
+- **Stats** — figures on how each relay is used, for admins' overview: members, storage, newest event and events per day.
 
 ## Dependencies
 

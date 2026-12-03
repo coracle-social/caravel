@@ -1,6 +1,6 @@
-//! Reading a relay's activity log.
+//! Reading relays' activity logs.
 
-use sqlx::PgExecutor;
+use sqlx::{PgExecutor, Postgres, QueryBuilder};
 
 use crate::relays::Activity;
 use caravel_util::error::Result;
@@ -76,4 +76,25 @@ pub async fn list_activity_for_relay(
     .bind(relay_id)
     .fetch_all(db)
     .await?)
+}
+
+/// A page of every relay's activity, newest first, starting after the activity
+/// `before` names.
+pub async fn page_activity(
+    db: impl PgExecutor<'_>,
+    before: Option<&str>,
+    limit: i64,
+) -> Result<Vec<Activity>> {
+    let mut query = QueryBuilder::<Postgres>::new("SELECT * FROM activity");
+    if let Some(before) = before {
+        query
+            .push(" WHERE (created_at, seq) < (SELECT created_at, seq FROM activity WHERE id = ")
+            .push_bind(before.to_string())
+            .push(")");
+    }
+    query
+        .push(" ORDER BY created_at DESC, seq DESC LIMIT ")
+        .push_bind(limit);
+
+    Ok(query.build_query_as::<Activity>().fetch_all(db).await?)
 }

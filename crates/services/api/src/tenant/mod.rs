@@ -15,7 +15,7 @@ use caravel_billing::tenants::Tenant;
 use serde::Serialize;
 
 /// A tenant as the API shows it, which reveals whether an NWC url is set but not
-/// the url.
+/// the url, and whether payouts are ready but not the account.
 #[derive(Serialize)]
 pub struct TenantView {
     pub pubkey: String,
@@ -29,12 +29,14 @@ pub struct TenantView {
     pub stripe_payment_method_id: Option<String>,
     pub churned_at: Option<i64>,
     pub banned_at: Option<i64>,
+    pub payouts_ready: bool,
 }
 
 impl From<Tenant> for TenantView {
     fn from(tenant: Tenant) -> Self {
         Self {
             nwc_is_set: tenant.nwc_url.is_some(),
+            payouts_ready: tenant.payout_account().is_some(),
             pubkey: tenant.pubkey,
             return_url: tenant.return_url,
             nwc_error: tenant.nwc_error,

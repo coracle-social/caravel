@@ -40,7 +40,7 @@ Any authenticated pubkey:
 
 Tenants:
 
-- `GET`, `PUT /tenants/{pubkey}` — `PUT` takes `{nwc_url}`, stored encrypted; an empty string removes it
+- `GET`, `PUT /tenants/{pubkey}` — `PUT` takes `{nwc_url}`, stored encrypted; an empty string removes it. A tenant shows `payouts_ready`, whether Stripe last said its payout account could take payouts, but not the account
 - `GET /tenants/{pubkey}/relays`, `GET /tenants/{pubkey}/invoices`
 - `GET /tenants/{pubkey}/invoices/draft` — an unsaved invoice for what is owed so far this period, or null
 - `GET /tenants/{pubkey}/invoices/draft/items`
@@ -70,7 +70,8 @@ Tenants:
 
 Admins:
 
-- `GET /tenants?limit=&before=`, `GET /relays?limit=&before=`, `GET /invoices?limit=&before=` — at most a hundred at a time, newest first; the next page passes the last item of the one before as `before`, which is its `pubkey` for a tenant and its `id` for a relay or invoice
+- `GET /tenants?limit=&before=`, `GET /relays?limit=&before=`, `GET /invoices?limit=&before=`, `GET /activity?limit=&before=` — at most a hundred at a time, newest first; the next page passes the last item of the one before as `before`, which is its `pubkey` for a tenant and its `id` for a relay, invoice or activity
+- `GET /relays/stats?since=` — each live relay's `{relay_id, members, storage_bytes, last_event_at, events}`, where `events` counts what it first stored on each UTC day from `since` through today, oldest first; a week when `since` is unset, thirty days at most; a relay's own events aren't counted
 - `POST /tenants/{pubkey}/ban`, `POST /tenants/{pubkey}/unban`
 - `POST /tenants/{pubkey}/delete` — purge the tenant's relays and settle their billing, without banning them
 - `DELETE /sessions/{pubkey}` — end every session a pubkey holds

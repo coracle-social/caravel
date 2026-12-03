@@ -40,6 +40,11 @@ pub async fn relay_activity(core: &Core, relay_id: &str) -> Result<Vec<Activity>
         .await
 }
 
+/// A page of every relay's activity, newest first.
+pub async fn page_activity(core: &Core, before: Option<&str>, limit: i64) -> Result<Vec<Activity>> {
+    caravel_billing::relays::queries::activity::page_activity(core.db.pool(), before, limit).await
+}
+
 /// The relay with `id` if it sells memberships, or a 404.
 pub async fn selling_relay(core: &Core, id: &str) -> Result<Relay> {
     caravel_billing::relays::queries::get_relay(core.db.pool(), id)

@@ -1,5 +1,6 @@
 //! A relay's data through the API: exporting, importing and erasing its events,
-//! deleting its tenant, and the admins' moderation feed and blob review.
+//! deleting its tenant, the admins' moderation feed and blob review, and the
+//! figures on how each relay is used.
 
 mod common;
 
@@ -280,4 +281,71 @@ async fn admins_review_the_feed_and_its_blobs() {
         api.raw("GET", &malformed, &admin, Vec::new()).await.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
+}
+
+#[tokio::test]
+async fn admins_read_how_each_relay_is_used() {
+    const DAY: i64 = 86_400;
+    const NOW: i64 = 4_102_444_800 + 3600;
+
+    let api = TestApi::new().await;
+    api.core.clock.pin(NOW);
+    let (relay, owner) = create_relay(&api.core).await;
+    let admin = api.bearer(&api.admin).await;
+
+    let author = SecretKey::generate();
+    for (seen_at, created_at) in [
+        (NOW - 40 * DAY, NOW - 40 * DAY),
+        (NOW - DAY, NOW - DAY),
+        (NOW, NOW - 60),
+    ] {
+        let note = sign_event(&author, 1, "counted", &[], created_at);
+        api.core
+            .db
+            .with_tx(async |conn| {
+                caravel_relays::events::commands::save_event(conn, &relay.id, &note, seen_at).await
+            })
+            .await
+            .unwrap();
+    }
+    let owner_pubkey = owner.public_key().to_hex();
+    api.core
+        .db
+        .with_tx(async |conn| {
+            caravel_relays::media::commands::record_upload(
+                conn,
+                &relay.id,
+                &"a".repeat(64),
+                "image/png",
+                5,
+                &owner_pubkey,
+                NOW,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+
+    let path = format!("/relays/stats?since={}", NOW - 2 * DAY);
+    let recent = relay_stats(&api, &admin, &path, &relay.id).await;
+    assert_eq!(recent["members"], 1);
+    assert_eq!(recent["storage_bytes"], 5);
+    assert_eq!(recent["last_event_at"], NOW - 60);
+    assert_eq!(recent["events"], serde_json::json!([0, 1, 1]));
+
+    let week = relay_stats(&api, &admin, "/relays/stats", &relay.id).await;
+    assert_eq!(week["events"], serde_json::json!([0, 0, 0, 0, 0, 1, 1]));
+}
+
+/// One relay's row of the figures at `path`.
+async fn relay_stats(api: &TestApi, bearer: &str, path: &str, relay_id: &str) -> serde_json::Value {
+    let response = api.request("GET", path, Some(bearer), None).await;
+    assert_eq!(response.status, StatusCode::OK, "{:?}", response.body);
+    response.body["data"]
+        .as_array()
+        .expect("not a list")
+        .iter()
+        .find(|row| row["relay_id"] == relay_id)
+        .cloned()
+        .expect("the relay has no figures")
 }

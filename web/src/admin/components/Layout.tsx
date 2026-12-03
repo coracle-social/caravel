@@ -1,5 +1,5 @@
 import { Match, Switch, type JSX } from "solid-js"
-import AdminShell, { signOutOfAdmin } from "@/admin/components/AdminShell"
+import Shell, { signOutOfAdmin } from "@/admin/components/Shell"
 import LoadingState from "@/shared/components/LoadingState"
 import Toast from "@/shared/components/Toast"
 import Login from "@/shared/views/Login"
@@ -26,7 +26,7 @@ export default function Layout(props: { children?: JSX.Element }) {
           <NotAdmin />
         </Match>
         <Match when={true}>
-          <AdminShell>{props.children}</AdminShell>
+          <Shell>{props.children}</Shell>
         </Match>
       </Switch>
       <Toast />

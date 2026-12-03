@@ -17,6 +17,7 @@ pub mod moderation;
 pub mod notifications;
 pub mod payouts;
 pub mod sessions;
+pub mod stats;
 pub mod transfer;
 pub mod usage;
 

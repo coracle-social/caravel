@@ -238,6 +238,8 @@ async fn every_route_has_an_auth_class() {
         ("POST", format!("/tenants/{tenant_pubkey}/delete")),
         ("DELETE", format!("/sessions/{tenant_pubkey}")),
         ("GET", "/relays".to_string()),
+        ("GET", "/relays/stats".to_string()),
+        ("GET", "/activity".to_string()),
         ("GET", "/invoices".to_string()),
         ("GET", "/moderation".to_string()),
         ("GET", format!("/moderation/blob/{id}/{sha}")),

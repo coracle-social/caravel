@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::IntoResponse;
-use caravel_core::{Core, billing, hosting, media, moderation, sessions};
+use caravel_core::{Core, billing, hosting, media, moderation, sessions, stats};
 use caravel_util::encoding::is_hex64;
 use caravel_util::error::Error;
 use serde::Deserialize;
@@ -103,6 +103,30 @@ pub async fn list_invoices(
     Query(page): Query<Page>,
 ) -> ApiResult {
     ok(billing::page_invoices(&core, page.before.as_deref(), page.limit()).await?)
+}
+
+/// A page of every relay's activity, newest first.
+pub async fn list_activity(
+    State(core): State<Core>,
+    _: Admin,
+    Query(page): Query<Page>,
+) -> ApiResult {
+    ok(hosting::page_activity(&core, page.before.as_deref(), page.limit()).await?)
+}
+
+#[derive(Deserialize)]
+pub struct StatsWindow {
+    since: Option<i64>,
+}
+
+/// Each live relay's members, storage, newest event and events per UTC day since
+/// `since`, for the admins' overview.
+pub async fn list_relay_stats(
+    State(core): State<Core>,
+    _: Admin,
+    Query(window): Query<StatsWindow>,
+) -> ApiResult {
+    ok(stats::relay_stats(&core, window.since).await?)
 }
 
 #[derive(Deserialize)]

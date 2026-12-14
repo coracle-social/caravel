@@ -2,11 +2,13 @@ import { A } from "@solidjs/router"
 import { Show } from "solid-js"
 import type { ProfileContent } from "applesauce-core/helpers/profile"
 import { canonicalHost, relayName, type ModerationItem, type Relay } from "@/shared/lib/api"
+import Body from "@/admin/components/moderation/Body"
 import Preview from "@/admin/components/moderation/Preview"
+import Thumbnails from "@/admin/components/moderation/Thumbnails"
+import Toggle from "@/admin/components/whitelist/Toggle"
 import Avatar from "@/shared/components/Avatar"
 import CopyNpub from "@/shared/components/CopyNpub"
 import { profileName } from "@/shared/lib/profiles"
-import NoteContent from "@/shared/components/NoteContent"
 import { formatBytes, formatTimeAgo } from "@/shared/lib/format"
 import { kindLabel } from "@/shared/lib/kinds"
 
@@ -14,6 +16,8 @@ type ItemProps = {
   item: ModerationItem
   relay?: Relay
   metadata?: ProfileContent
+  // It waits for review, so it carries an Unmoderated badge.
+  isUnmoderated?: boolean
 }
 
 export default function Item(props: ItemProps) {
@@ -24,7 +28,7 @@ export default function Item(props: ItemProps) {
       : kindLabel(props.item.data.kind)
 
   return (
-    <li class="rounded-lg border border-gray-200 bg-white p-4">
+    <article class="rounded-lg border border-gray-200 bg-white p-4">
       <div class="flex items-start justify-between gap-3">
         <div class="flex min-w-0 items-center gap-2">
           <Avatar profile={props.metadata} pubkey={props.item.data.pubkey} class="h-7 w-7 flex-shrink-0" fallbackClass="bg-gray-200 text-[11px] text-gray-500" />
@@ -36,6 +40,11 @@ export default function Item(props: ItemProps) {
           </div>
         </div>
         <div class="flex shrink-0 items-center gap-2">
+          <Show when={props.isUnmoderated}>
+            <span class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800">
+              Unmoderated
+            </span>
+          </Show>
           <span class="inline-flex items-center rounded-full border border-gray-200 bg-gray-50 px-2.5 py-0.5 text-xs font-medium text-gray-700">
             {label()}
           </span>
@@ -45,23 +54,10 @@ export default function Item(props: ItemProps) {
 
       <Show when={props.item.type === "event" ? props.item.data : undefined}>
         {(event) => (
-          <Show
-            when={event().kind !== 0}
-            fallback={
-              <p class="mt-3 text-sm italic text-gray-400">
-                {displayName() || "This user"} updated their profile
-              </p>
-            }
-          >
-            <Show
-              when={event().content.trim()}
-              fallback={<p class="mt-3 text-sm italic text-gray-400">No content</p>}
-            >
-              <div class="mt-3">
-                <NoteContent content={event().content} tags={event().tags} />
-              </div>
-            </Show>
-          </Show>
+          <div class="mt-3 space-y-3">
+            <Thumbnails event={event()} />
+            <Body event={event()} />
+          </div>
         )}
       </Show>
 
@@ -81,13 +77,14 @@ export default function Item(props: ItemProps) {
         )}
       </Show>
 
-      <div class="mt-3 border-t border-gray-100 pt-3">
-        <A href={`/relays/${props.item.relay_id}`} class="text-xs text-gray-500 hover:text-gray-900 hover:underline">
+      <div class="mt-3 flex items-center justify-between gap-3 border-t border-gray-100 pt-3">
+        <A href={`/relays/${props.item.relay_id}`} class="min-w-0 truncate text-xs text-gray-500 hover:text-gray-900 hover:underline">
           <Show when={props.relay} fallback={props.item.relay_id}>
             {(relay) => <>{relayName(relay())} · {canonicalHost(relay())}</>}
           </Show>
         </A>
+        <Toggle relayId={props.item.relay_id} />
       </div>
-    </li>
+    </article>
   )
 }

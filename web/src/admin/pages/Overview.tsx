@@ -27,7 +27,7 @@ const ACTIVITY_SHOWN = 8
 export default function Overview() {
   const profiles = useProfiles()
   const since = () => now() - range().days * DAY
-  const [moderation] = createResource(since, from => listModeration({ since: from }))
+  const [moderation] = createResource(() => listModeration({ status: "unmoderated" }))
   const [activity] = createResource(() => listActivity({ limit: ACTIVITY_SHOWN }))
 
   const rows = createMemo(() => relayRows(loaded(relays) ?? [], loaded(stats) ?? []))

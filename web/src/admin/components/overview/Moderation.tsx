@@ -2,7 +2,7 @@ import { A } from "@solidjs/router"
 import { createMemo, For, Show } from "solid-js"
 import { uniq } from "@welshman/lib"
 import Avatar from "@/shared/components/Avatar"
-import { relayName, type ModerationPage, type NostrEvent, type Relay, type Upload } from "@/shared/lib/api"
+import { relayName, type ModerationPage, type Relay, type Upload } from "@/shared/lib/api"
 import { formatBytes } from "@/shared/lib/format"
 import { kindLabel } from "@/shared/lib/kinds"
 import { useProfileMetadataMap } from "@/shared/lib/profiles"
@@ -14,16 +14,18 @@ import { shortAgo } from "@/admin/lib/time"
 const UPLOADS_SHOWN = 6
 const EVENTS_SHOWN = 4
 
-// What the moderation feed holds for the range, with its latest uploads and events.
+// The unmoderated items, with the latest uploads and legible events among them.
 export default function Moderation(props: { page: ModerationPage | undefined; loading: boolean; failed: boolean; relays: Map<string, Relay> }) {
   const items = () => props.page?.items ?? []
   const uploads = createMemo(() =>
     items().flatMap(item => (item.type === "upload" ? [{ relayId: item.relay_id, seenAt: item.seen_at, upload: item.data as Upload }] : [])),
   )
-  const events = createMemo(() =>
-    items().flatMap(item => (item.type === "event" ? [{ relayId: item.relay_id, seenAt: item.seen_at, event: item.data as NostrEvent }] : [])),
+  const latestEvents = createMemo(() =>
+    items()
+      .flatMap(item => (item.type === "event" && item.is_legible ? [item] : []))
+      .slice(0, EVENTS_SHOWN)
+      .map(item => ({ relayId: item.relay_id, seenAt: item.seen_at, event: item.data })),
   )
-  const latestEvents = () => events().slice(0, EVENTS_SHOWN)
   const authors = useProfileMetadataMap(() => uniq(latestEvents().map(entry => entry.event.pubkey)))
   const plus = () => (props.page?.truncated ? "+" : "")
   const relayLabel = (id: string) => {
@@ -35,7 +37,13 @@ export default function Moderation(props: { page: ModerationPage | undefined; lo
     if (props.loading) return "Loading…"
     if (props.failed) return "Couldn't load the feed."
     const relayCount = uniq(items().map(item => item.relay_id)).length
-    return `${events().length.toLocaleString()}${plus()} events and ${uploads().length.toLocaleString()}${plus()} uploads on ${relayCount} ${relayCount === 1 ? "relay" : "relays"}`
+    return `${(items().length - uploads().length).toLocaleString()}${plus()} events and ${uploads().length.toLocaleString()}${plus()} uploads to review on ${relayCount} ${relayCount === 1 ? "relay" : "relays"}`
+  }
+
+  const emptyEventsText = () => {
+    if (props.loading) return "Loading…"
+    if (items().length > uploads().length) return "Only illegible events to review."
+    return "Nothing to moderate."
   }
 
   return (
@@ -56,7 +64,7 @@ export default function Moderation(props: { page: ModerationPage | undefined; lo
         </div>
       </Show>
       <h3 class="mb-1 mt-[18px] text-xs font-semibold uppercase tracking-wider text-zinc-600">Latest events</h3>
-      <Show when={latestEvents().length > 0} fallback={<p class="py-6 text-center text-sm text-zinc-500">{props.loading ? "Loading…" : "Nothing in this range."}</p>}>
+      <Show when={latestEvents().length > 0} fallback={<p class="py-6 text-center text-sm text-zinc-500">{emptyEventsText()}</p>}>
         <ul>
           <For each={latestEvents()}>
             {entry => (

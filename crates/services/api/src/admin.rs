@@ -1,10 +1,12 @@
 //! Routes only platform admins may call.
 
+use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::IntoResponse;
 use caravel_core::{Core, billing, hosting, media, moderation, sessions, stats};
+use caravel_operations::moderation::{BlobKey, EventKey};
 use caravel_util::encoding::is_hex64;
 use caravel_util::error::Error;
 use serde::Deserialize;
@@ -129,21 +131,80 @@ pub async fn list_relay_stats(
     ok(stats::relay_stats(&core, window.since).await?)
 }
 
+/// Which items of the moderation feed to list.
 #[derive(Deserialize)]
-pub struct ModerationWindow {
-    since: Option<i64>,
+#[serde(rename_all = "lowercase")]
+pub enum ModerationStatus {
+    /// The queued items, on relays that aren't whitelisted.
+    Unmoderated,
+    /// Every item, queued or not.
+    All,
+}
+
+#[derive(Deserialize)]
+pub struct ModerationQuery {
+    status: ModerationStatus,
     until: Option<i64>,
 }
 
-/// The events and uploads every relay saw within a window of `seen_at`, newest
-/// first. Page back by moving `until` to the last item's `seen_at`; items sharing
-/// a second can repeat across pages.
+/// The feed's unmoderated items, or all of them, newest first by `seen_at`. Page
+/// back by moving `until`, which is inclusive, to the last item's `seen_at`; items
+/// sharing a second can repeat across pages.
 pub async fn list_moderation(
     State(core): State<Core>,
     _: Admin,
-    Query(window): Query<ModerationWindow>,
+    Query(query): Query<ModerationQuery>,
 ) -> ApiResult {
-    ok(moderation::list_feed(&core, window.since, window.until).await?)
+    match query.status {
+        ModerationStatus::Unmoderated => {
+            ok(moderation::list_unmoderated(&core, query.until).await?)
+        }
+        ModerationStatus::All => ok(moderation::list_all(&core, query.until).await?),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Reviews {
+    events: Vec<EventKey>,
+    blobs: Vec<BlobKey>,
+}
+
+/// Take events and blobs off the review queue, for every admin.
+pub async fn review_moderation(
+    State(core): State<Core>,
+    _: Admin,
+    Json(reviews): Json<Reviews>,
+) -> ApiResult {
+    moderation::review(&core, &reviews.events, &reviews.blobs).await?;
+    ok(())
+}
+
+/// The ids of the relays on the moderation whitelist, sorted.
+pub async fn list_whitelist(State(core): State<Core>, _: Admin) -> ApiResult {
+    ok(moderation::list_whitelist(&core).await?)
+}
+
+/// Put a relay on the moderation whitelist, so its items skip Unmoderated.
+pub async fn whitelist_relay(
+    State(core): State<Core>,
+    _: Admin,
+    Path(relay_id): Path<String>,
+) -> ApiResult {
+    let relay = hosting::require_relay(&core, &relay_id).await?;
+    moderation::whitelist_relay(&core, &relay).await?;
+    ok(())
+}
+
+/// Take a relay off the moderation whitelist, returning what it queued to
+/// Unmoderated.
+pub async fn unwhitelist_relay(
+    State(core): State<Core>,
+    _: Admin,
+    Path(relay_id): Path<String>,
+) -> ApiResult {
+    let relay = hosting::require_relay(&core, &relay_id).await?;
+    moderation::unwhitelist_relay(&core, &relay).await?;
+    ok(())
 }
 
 /// One of a relay's blobs, raw rather than in the envelope, for admins reviewing

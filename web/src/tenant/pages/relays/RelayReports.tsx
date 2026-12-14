@@ -6,19 +6,14 @@ import PageContainer from "@/shared/components/PageContainer"
 import { callRelayMethod, listRelayEvents, type NostrEvent } from "@/shared/lib/api"
 import { formatTimeAgo } from "@/shared/lib/format"
 import { loaded } from "@/shared/lib/resource"
+import { reportReason } from "@/shared/lib/reports"
+import { tagValue, tagValues } from "@/shared/lib/tags"
 import FeedFooter from "@/tenant/components/relay/FeedFooter"
 import PubkeyLabel from "@/tenant/components/relay/PubkeyLabel"
 import { makeChange } from "@/tenant/lib/changes"
 import usePagedEvents from "@/tenant/lib/usePagedEvents"
 
 const REPORT = 1984
-
-const tagValue = (event: NostrEvent, name: string, index = 1) => event.tags.find(tag => tag[0] === name)?.[index]
-
-const tagValues = (event: NostrEvent, name: string) => event.tags.filter(tag => tag[0] === name).map(tag => tag[1])
-
-// What a report says is wrong: the type its first tag gives, or else nothing.
-const reportReason = (report: NostrEvent) => tagValue(report, "e", 2) || tagValue(report, "p", 2) || ""
 
 // Reports (NIP-56) members sent the relay, and what to do about each one.
 export default function RelayReports() {

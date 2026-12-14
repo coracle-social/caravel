@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup } from "solid-js"
-import { uniq } from "@welshman/lib"
+import { parseJson, uniq } from "@welshman/lib"
 import type { ProfileContent } from "applesauce-core/helpers/profile"
 import { createOutboxMap, selectOptimalRelays, setFallbackRelays } from "applesauce-core/helpers/relay-selection"
 import { includeMailboxes } from "applesauce-core/observable"
@@ -8,6 +8,24 @@ import { eventStore, pool } from "@/shared/lib/state"
 
 export function profileName(profile: ProfileContent | undefined) {
   return profile?.name || profile?.display_name
+}
+
+// The name, about, picture, website and NIP-05 address a kind 0 event's content gives, each only when it is a string.
+export function parseProfile(content: string): ProfileContent {
+  const json = parseJson<Record<string, unknown>>(content)
+  const text = (field: keyof ProfileContent) => {
+    const value = json?.[field]
+    return typeof value === "string" ? value : undefined
+  }
+
+  return {
+    name: text("name"),
+    display_name: text("display_name"),
+    about: text("about"),
+    picture: text("picture"),
+    website: text("website"),
+    nip05: text("nip05"),
+  }
 }
 
 // A pubkey's profile, fetched unless `prime` is false because a list fetches it.

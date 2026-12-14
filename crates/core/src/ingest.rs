@@ -13,9 +13,9 @@ use caravel_util::error::{Error, Result};
 use caravel_util::nostr::Key;
 use caravel_util::nostr::kinds::{DELETION, VANISH};
 
-/// Keep an event, applying a deletion, a request to vanish, or a change to a room
-/// in the same transaction. Returns how it was saved, and what the relay
-/// published about the change.
+/// Keep an event, queueing it for review and applying a deletion, a request to
+/// vanish, or a change to a room in the same transaction. Returns how it was saved,
+/// and what the relay published about the change.
 pub async fn store(
     core: &Core,
     relay: &Relay,
@@ -32,6 +32,14 @@ pub async fn store(
                     .await?;
             let mut published = Vec::new();
             if saved == Saved::New {
+                caravel_operations::moderation::commands::queue_event(
+                    &mut *conn,
+                    &core.config,
+                    relay,
+                    event,
+                    now,
+                )
+                .await?;
                 match event.kind {
                     DELETION => {
                         caravel_relays::events::commands::apply_deletion(conn, relay_id, event)

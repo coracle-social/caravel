@@ -67,7 +67,7 @@ Where the relay needs something only its billable row knows, the row states it: 
 
 Operations (`crates/domain/operations`) is what the platform's operators need to run it.
 
-- **Moderation** — the feed of events and uploads moderated relays saw, for admins to review.
+- **Moderation** — the feed of events and uploads stored on relays admins don't own. Each item joins the **queue** as it arrives, and waits there until any admin reviews it; Unmoderated lists the queue and All lists everything, queued or not. Relays admins trust go on the whitelist: what they store skips the queue, and Unmoderated hides what they queued before, until they leave it, while All still shows their items. An item is legible when a person can read it on a card; the moderation rules decide which events are. Admins see each run of illegible events as one digest, and reviewing a digest reviews every event it covers.
 - **Sessions** — web sessions for tenants and admins.
 - **Stats** — figures on how each relay is used, for admins' overview: members, storage, newest event and events per day.
 

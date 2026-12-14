@@ -316,10 +316,13 @@ export type Upload = {
   created_at: number
 }
 
-// One reviewable item from a relay, and when that relay first stored it.
-export type ModerationItem =
-  | { type: "event"; relay_id: string; seen_at: number; data: NostrEvent }
-  | { type: "upload"; relay_id: string; seen_at: number; data: Upload }
+// One reviewable item from a relay, when that relay first stored it, and whether it waits for review.
+export type ModerationItem = { relay_id: string; seen_at: number; is_queued: boolean; is_legible: boolean } & (
+  | { type: "event"; data: NostrEvent }
+  | { type: "upload"; data: Upload }
+)
+
+export type ModerationStatus = "unmoderated" | "all"
 
 export type ModerationPage = {
   items: ModerationItem[]
@@ -578,15 +581,33 @@ export function listRelayActivity(id: string) {
   return callApi<{ activity: Activity[] }>("GET", `/relays/${id}/activity`)
 }
 
-// Events and uploads every relay saw in a window of seen_at, newest first; `until` pages back.
-export function listModeration(params: { since?: number; until?: number } = {}) {
-  const query = new URLSearchParams()
-  if (params.since !== undefined) query.set("since", String(params.since))
+// The feed's events and uploads with a status, newest first by seen_at; `until`, which is inclusive, pages back.
+export function listModeration(params: { status: ModerationStatus; until?: number }) {
+  const query = new URLSearchParams({ status: params.status })
   if (params.until !== undefined) query.set("until", String(params.until))
+  return callApi<ModerationPage>("GET", `/moderation?${query}`)
+}
 
-  const search = query.toString()
+// Mark items reviewed for every admin.
+export function reviewModeration(items: ModerationItem[]) {
+  const events = items.flatMap(item => (item.type === "event" ? [{ relay_id: item.relay_id, id: item.data.id }] : []))
+  const blobs = items.flatMap(item => (item.type === "upload" ? [{ relay_id: item.relay_id, sha256: item.data.sha256 }] : []))
+  return callApi<void>("POST", "/moderation/review", { events, blobs })
+}
 
-  return callApi<ModerationPage>("GET", `/moderation${search ? `?${search}` : ""}`)
+// The ids of the relays on the moderation whitelist, whose items skip Unmoderated, ordered by id.
+export function listWhitelist() {
+  return callApi<string[]>("GET", "/moderation/whitelist")
+}
+
+// Put a relay on the moderation whitelist, so its items skip Unmoderated.
+export function whitelistRelay(relayId: string) {
+  return callApi<void>("PUT", `/moderation/whitelist/${relayId}`)
+}
+
+// Take a relay off the moderation whitelist, returning its open items to Unmoderated.
+export function unwhitelistRelay(relayId: string) {
+  return callApi<void>("DELETE", `/moderation/whitelist/${relayId}`)
 }
 
 // A blob as an object URL the caller revokes, read through the API since relays serve only members.

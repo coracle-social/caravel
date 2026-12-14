@@ -146,6 +146,12 @@ pub fn routes() -> Vec<(&'static str, MethodRouter<Core>)> {
             post(tenant::ensure_invoice_checkout),
         ),
         ("/moderation", get(admin::list_moderation)),
+        ("/moderation/review", post(admin::review_moderation)),
+        ("/moderation/whitelist", get(admin::list_whitelist)),
+        (
+            "/moderation/whitelist/{relay_id}",
+            put(admin::whitelist_relay).delete(admin::unwhitelist_relay),
+        ),
         (
             "/moderation/blob/{relay_id}/{sha256}",
             get(admin::get_moderation_blob),

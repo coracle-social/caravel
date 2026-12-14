@@ -185,12 +185,21 @@ async fn store_batch(
             let mut saved = Vec::with_capacity(batch.len());
             for (_, event) in &batch {
                 if caravel_relays::events::is_storable(event) {
-                    saved.push(Some(
-                        caravel_relays::events::commands::save_event(
-                            &mut *conn, &relay.id, event, now,
+                    let stored = caravel_relays::events::commands::save_event(
+                        &mut *conn, &relay.id, event, now,
+                    )
+                    .await?;
+                    if stored == Saved::New {
+                        caravel_operations::moderation::commands::queue_event(
+                            &mut *conn,
+                            &core.config,
+                            relay,
+                            event,
+                            now,
                         )
-                        .await?,
-                    ));
+                        .await?;
+                    }
+                    saved.push(Some(stored));
                 } else {
                     saved.push(None);
                 }

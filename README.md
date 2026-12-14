@@ -86,6 +86,6 @@ cd web && pnpm install && cd ..
 just dev
 ```
 
-`just pg` starts Postgres on `127.0.0.1:55433`, and `just reset-db` recreates its database, which a change to the schema needs until the first release. `just dev` runs the backend on `http://127.0.0.1:2892` and the web apps on `http://localhost:5173`, restarting the API when a crate changes; the web apps call `/api`, which Vite proxies to the backend, so the urls in `.env` are under the Vite server's. There, `/admin` is the admin dashboard and `/portal?relay=<id>` a relay's member portal. To serve the built apps from the binary instead, run `just build-web` and point the urls at `http://127.0.0.1:2892`.
+`just pg` starts Postgres on `127.0.0.1:55433`, and `just reset-db` recreates its database. `just dev` runs the backend on `http://127.0.0.1:2892` and the web apps on `http://localhost:5173`, restarting the API when a crate changes; the web apps call `/api`, which Vite proxies to the backend, so the urls in `.env` are under the Vite server's. There, `/admin` is the admin dashboard and `/portal?relay=<id>` a relay's member portal. To serve the built apps from the binary instead, run `just build-web` and point the urls at `http://127.0.0.1:2892`.
 
 `just check` formats, lints, builds and tests everything, as CI does. Tests create one database per test binary on the server `TEST_DATABASE_URL` names, `just pg`'s by default.

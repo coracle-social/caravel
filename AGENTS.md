@@ -19,7 +19,7 @@ When referring to a tenant's pubkey, always name it `tenant_pubkey`, not `tenant
 
 ## Migrations
 
-Pre-release: squash schema changes into `0001_init.sql` rather than adding new migration files. Once released, migrations become append-only.
+Production holds data, so migrations are append-only: never edit an applied migration, since sqlx refuses to start when one's checksum changes. Add each schema change as a new numbered file in `crates/util/migrations`.
 
 Document indexes (what use cases they support), but not tables (those are documented on their model in the core).
 

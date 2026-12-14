@@ -46,7 +46,8 @@ async fn upload(core: &Core, relay_id: &str, blob: &Blob, pubkey: &str) -> Resul
             )
             .await
         })
-        .await?)
+        .await?
+        .blob)
 }
 
 async fn delete(core: &Core, relay_id: &str, sha256: &str, pubkey: &str) -> Result<Deleted> {
@@ -120,18 +121,10 @@ async fn an_upload_racing_the_last_owners_deletion_keeps_its_bytes() -> Result<(
 
     for round in 0..20 {
         let sha256 = format!("race-{round}");
-        media::keep_upload(
-            &core,
-            &relay.id,
-            &sha256,
-            "image/png",
-            "alice",
-            bytes.clone(),
-        )
-        .await?;
+        media::keep_upload(&core, &relay, &sha256, "image/png", "alice", bytes.clone()).await?;
 
         let (kept, deleted) = tokio::join!(
-            media::keep_upload(&core, &relay.id, &sha256, "image/png", "bob", bytes.clone()),
+            media::keep_upload(&core, &relay, &sha256, "image/png", "bob", bytes.clone()),
             media::delete_upload(&core, &relay.id, &sha256, "alice"),
         );
         kept?;

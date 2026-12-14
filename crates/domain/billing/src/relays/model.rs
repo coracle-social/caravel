@@ -48,6 +48,9 @@ impl MemberInterval {
     }
 }
 
+/// A relay a tenant created. Its row also holds `whitelisted`, left out here because
+/// only moderation reads and writes it: it marks a relay admins trust, whose arrivals
+/// skip the review queue and whose queued items Unmoderated hides.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Relay {
     pub id: String,

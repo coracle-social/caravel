@@ -21,6 +21,16 @@ pub struct Blob {
     pub created_at: i64,
 }
 
+/// What recording an upload did.
+#[derive(Clone, Debug)]
+pub struct Recorded {
+    /// The blob as stored.
+    pub blob: Blob,
+    /// Whether the upload brought the blob to the relay, rather than adding an owner
+    /// to one it already held.
+    pub is_new: bool,
+}
+
 /// What deleting an upload did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deleted {

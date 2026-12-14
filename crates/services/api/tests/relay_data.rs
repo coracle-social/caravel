@@ -1,6 +1,6 @@
 //! A relay's data through the API: exporting, importing and erasing its events,
-//! deleting its tenant, the admins' moderation feed and blob review, and the
-//! figures on how each relay is used.
+//! deleting its tenant, the admins' moderation feed, blob review and the
+//! whitelist, and the figures on how each relay is used.
 
 mod common;
 
@@ -217,48 +217,67 @@ async fn admins_review_the_feed_and_its_blobs() {
     let admin = api.bearer(&api.admin).await;
     let now = api.core.clock.now();
 
-    let owner_pubkey = owner.public_key().to_hex();
-    let blob = api
-        .core
-        .db
-        .with_tx(async |conn| {
-            caravel_relays::media::commands::record_upload(
-                conn,
-                &relay.id,
-                &"a".repeat(64),
-                "image/png",
-                5,
-                &owner_pubkey,
-                now,
-            )
-            .await
-        })
-        .await
-        .unwrap();
-    api.core
-        .blobs
-        .put(
-            &caravel_relays::media::blob_key(&relay.id, &blob.sha256),
-            Bytes::from_static(b"bytes"),
-        )
-        .await
-        .unwrap();
+    let blob = caravel_core::media::keep_upload(
+        &api.core,
+        &relay,
+        &"a".repeat(64),
+        "image/png",
+        &owner.public_key().to_hex(),
+        Bytes::from_static(b"bytes"),
+    )
+    .await
+    .unwrap();
+    let is_upload = |item: &serde_json::Value| {
+        item["type"] == "upload"
+            && item["relay_id"] == relay.id
+            && item["data"]["sha256"] == blob.sha256
+    };
 
-    let feed = api
+    let unmoderated = format!("/moderation?status=unmoderated&until={now}");
+    let feed = api.request("GET", &unmoderated, Some(&admin), None).await;
+    assert_eq!(feed.status, StatusCode::OK);
+    let items = feed.body["data"]["items"].as_array().unwrap();
+    let item = items.iter().find(|item| is_upload(item)).unwrap();
+    assert_eq!(item["is_legible"], true);
+    assert_eq!(item["is_queued"], true);
+
+    let reviews = serde_json::json!({
+        "events": [],
+        "blobs": [{ "relay_id": relay.id, "sha256": blob.sha256 }],
+    });
+    let reviewed = api
+        .request("POST", "/moderation/review", Some(&admin), Some(reviews))
+        .await;
+    assert_eq!(reviewed.status, StatusCode::OK);
+
+    let feed = api.request("GET", &unmoderated, Some(&admin), None).await;
+    let items = feed.body["data"]["items"].as_array().unwrap();
+    assert!(!items.iter().any(is_upload));
+    let all = api
         .request(
             "GET",
-            &format!("/moderation?since={now}&until={now}"),
+            &format!("/moderation?status=all&until={now}"),
             Some(&admin),
             None,
         )
         .await;
-    assert_eq!(feed.status, StatusCode::OK);
-    let items = feed.body["data"]["items"].as_array().unwrap();
-    assert!(
-        items
-            .iter()
-            .any(|item| item["type"] == "upload" && item["relay_id"] == relay.id)
-    );
+    let item = all.body["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| is_upload(item))
+        .cloned()
+        .unwrap();
+    assert_eq!(item["is_queued"], false);
+
+    let malformed = serde_json::json!({
+        "events": [{ "relay_id": relay.id, "id": "not-an-id" }],
+        "blobs": [],
+    });
+    let refused = api
+        .request("POST", "/moderation/review", Some(&admin), Some(malformed))
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
 
     let owners = api.bearer(&owner).await;
     let refused = api.request("GET", "/moderation", Some(&owners), None).await;
@@ -281,6 +300,77 @@ async fn admins_review_the_feed_and_its_blobs() {
         api.raw("GET", &malformed, &admin, Vec::new()).await.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
+}
+
+#[tokio::test]
+async fn admins_whitelist_relays() {
+    let api = TestApi::new().await;
+    let (relay, owner) = create_relay(&api.core).await;
+    let admin = api.bearer(&api.admin).await;
+    let now = api.core.clock.now();
+
+    let blob = caravel_core::media::keep_upload(
+        &api.core,
+        &relay,
+        &"c".repeat(64),
+        "image/png",
+        &owner.public_key().to_hex(),
+        Bytes::from_static(b"bytes"),
+    )
+    .await
+    .unwrap();
+    let is_upload = |item: &serde_json::Value| {
+        item["type"] == "upload"
+            && item["relay_id"] == relay.id
+            && item["data"]["sha256"] == blob.sha256
+    };
+    let unmoderated = format!("/moderation?status=unmoderated&until={now}");
+    let all = format!("/moderation?status=all&until={now}");
+    let whitelist_path = format!("/moderation/whitelist/{}", relay.id);
+    let lists_relay = |body: &serde_json::Value| {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| *id == relay.id)
+    };
+    let feed_has_upload = |body: &serde_json::Value| {
+        body["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(is_upload)
+    };
+
+    let added = api
+        .request("PUT", &whitelist_path, Some(&admin), None)
+        .await;
+    assert_eq!(added.status, StatusCode::OK);
+    let whitelist = api
+        .request("GET", "/moderation/whitelist", Some(&admin), None)
+        .await;
+    assert_eq!(whitelist.status, StatusCode::OK);
+    assert!(lists_relay(&whitelist.body));
+    let feed = api.request("GET", &unmoderated, Some(&admin), None).await;
+    assert!(!feed_has_upload(&feed.body));
+    let feed = api.request("GET", &all, Some(&admin), None).await;
+    assert!(feed_has_upload(&feed.body));
+
+    let removed = api
+        .request("DELETE", &whitelist_path, Some(&admin), None)
+        .await;
+    assert_eq!(removed.status, StatusCode::OK);
+    let whitelist = api
+        .request("GET", "/moderation/whitelist", Some(&admin), None)
+        .await;
+    assert!(!lists_relay(&whitelist.body));
+    let feed = api.request("GET", &unmoderated, Some(&admin), None).await;
+    assert!(feed_has_upload(&feed.body));
+
+    let missing = api
+        .request("PUT", "/moderation/whitelist/missing", Some(&admin), None)
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

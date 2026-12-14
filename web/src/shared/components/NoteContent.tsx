@@ -14,42 +14,20 @@ import {
   parse,
   truncate,
   type Parsed,
-  type ParsedLinkValue,
 } from "@welshman/content"
+import Link from "@/shared/components/Link"
 import { shortenNpub } from "@/shared/lib/pubkey"
 
 // Long entities, such as invoices and nevents, only need to be recognizable.
 const shorten = (value: string) => (value.length > 24 ? `${value.slice(0, 24)}…` : value)
 
-function Link(props: { value: ParsedLinkValue; raw: string }) {
-  const url = props.value.url
-
-  // Any scheme but http and https, such as javascript:, stays inert text.
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    return <>{props.raw}</>
-  }
-
-  return (
-    <a
-      href={url.toString()}
-      target="_blank"
-      rel="noreferrer nofollow"
-      // The link text as written, with where it really goes on hover.
-      title={url.toString()}
-      class="text-blue-600 hover:underline"
-    >
-      {props.raw}
-    </a>
-  )
-}
-
 function Segment(props: { parsed: Parsed }) {
   const parsed = props.parsed
 
-  if (isLink(parsed)) return <Link value={parsed.value} raw={parsed.raw} />
+  if (isLink(parsed)) return <Link url={parsed.value.url.toString()}>{parsed.raw}</Link>
 
   if (isLinkGrid(parsed)) {
-    return <For each={parsed.value.links}>{(link) => <Link value={link} raw={link.url.toString()} />}</For>
+    return <For each={parsed.value.links}>{(link) => <Link url={link.url.toString()}>{link.url.toString()}</Link>}</For>
   }
 
   if (isTopic(parsed)) {

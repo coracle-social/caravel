@@ -10,6 +10,7 @@ anyhow.workspace = true
 caravel-billing.workspace = true
 caravel-relays.workspace = true
 caravel-util.workspace = true
+coracle-lib.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

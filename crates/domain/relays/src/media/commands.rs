@@ -2,11 +2,11 @@
 
 use sqlx::PgConnection;
 
-use super::{Blob, Deleted};
+use super::{Deleted, Recorded};
 use caravel_util::error::Result;
 
 /// Record an upload: the blob, if it is new to the relay, and its uploader as an
-/// owner. Returns the blob as stored.
+/// owner.
 pub async fn record_upload(
     conn: &mut PgConnection,
     relay_id: &str,
@@ -15,8 +15,8 @@ pub async fn record_upload(
     size: i64,
     pubkey: &str,
     now: i64,
-) -> Result<Blob> {
-    sqlx::query(
+) -> Result<Recorded> {
+    let inserted = sqlx::query(
         "INSERT INTO blob (relay_id, sha256, type, size, created_at) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (relay_id, sha256) DO NOTHING",
     )
@@ -26,7 +26,8 @@ pub async fn record_upload(
     .bind(size)
     .bind(now)
     .execute(&mut *conn)
-    .await?;
+    .await?
+    .rows_affected();
 
     sqlx::query(
         "INSERT INTO blob_owner (relay_id, blob_sha256, pubkey, created_at) VALUES ($1, $2, $3, $4)
@@ -39,9 +40,13 @@ pub async fn record_upload(
     .execute(&mut *conn)
     .await?;
 
-    super::queries::get_blob(conn, relay_id, sha256)
+    let blob = super::queries::get_blob(conn, relay_id, sha256)
         .await?
-        .ok_or_else(|| caravel_util::error::Error::internal("blob missing after upload"))
+        .ok_or_else(|| caravel_util::error::Error::internal("blob missing after upload"))?;
+    Ok(Recorded {
+        blob,
+        is_new: inserted > 0,
+    })
 }
 
 /// Take a pubkey's ownership of a blob away, removing the blob with its last owner.

@@ -1,14 +1,28 @@
 //! Event kinds with a meaning on these relays, and the NIP-29 room kinds.
 
+pub const FOLLOW_LIST: u16 = 3;
+
 pub const DELETION: u16 = 5;
 
 pub const REPOST: u16 = 6;
 
+pub const REACTION: u16 = 7;
+
 pub const GENERIC_REPOST: u16 = 16;
+
+pub const PICTURE: u16 = 20;
+
+pub const VIDEO: u16 = 21;
+
+pub const SHORT_VIDEO: u16 = 22;
 
 pub const VANISH: u16 = 62;
 
 pub const GIFT_WRAP: u16 = 1059;
+
+pub const FILE_METADATA: u16 = 1063;
+
+pub const REPORT: u16 = 1984;
 
 pub const RELAY_ADD_MEMBER: u16 = 8000;
 
@@ -33,6 +47,8 @@ pub const RELAY_JOIN: u16 = 28934;
 pub const RELAY_INVITE: u16 = 28935;
 
 pub const RELAY_LEAVE: u16 = 28936;
+
+pub const APP_DATA: u16 = 30078;
 
 pub const PUSH_SUBSCRIPTION: u16 = 30390;
 

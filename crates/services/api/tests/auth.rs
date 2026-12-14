@@ -242,6 +242,10 @@ async fn every_route_has_an_auth_class() {
         ("GET", "/activity".to_string()),
         ("GET", "/invoices".to_string()),
         ("GET", "/moderation".to_string()),
+        ("POST", "/moderation/review".to_string()),
+        ("GET", "/moderation/whitelist".to_string()),
+        ("PUT", format!("/moderation/whitelist/{id}")),
+        ("DELETE", format!("/moderation/whitelist/{id}")),
         ("GET", format!("/moderation/blob/{id}/{sha}")),
     ];
 

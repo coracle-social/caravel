@@ -422,10 +422,9 @@ async fn keep(
         ));
     }
 
-    let relay_id = route.instance.relay_id();
     media::keep_upload(
         route.instance.core(),
-        &relay_id,
+        &route.instance.state().relay,
         &sha256,
         &content_type,
         pubkey,

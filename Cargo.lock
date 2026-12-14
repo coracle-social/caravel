@@ -321,6 +321,7 @@ dependencies = [
  "caravel-billing",
  "caravel-relays",
  "caravel-util",
+ "coracle-lib",
  "serde",
  "serde_json",
  "sqlx",

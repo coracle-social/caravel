@@ -11,6 +11,7 @@ import useMinLoading from "@/shared/lib/useMinLoading"
 import useRelayActions from "@/shared/lib/useRelayActions"
 import Bars from "@/admin/components/Bars"
 import Page from "@/admin/components/Page"
+import Toggle from "@/admin/components/whitelist/Toggle"
 import { eventTotal } from "@/admin/lib/relays"
 import { range, refreshAll, stats } from "@/admin/lib/state"
 import { shortAgo } from "@/admin/lib/time"
@@ -81,6 +82,13 @@ export default function Detail() {
               showPlanActions={false}
               mutateRelay={actions.mutate}
             />
+            <section aria-label="Moderation whitelist" class="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-white px-4 py-3.5">
+              <div>
+                <h2 class="text-sm font-semibold text-zinc-900">Moderation whitelist</h2>
+                <p class="mt-0.5 text-[13px] text-zinc-600">A whitelisted relay's items skip Unmoderated and the To moderate count, but still show in All.</p>
+              </div>
+              <Toggle relayId={r().id} />
+            </section>
             <ActivityFeed activity={loaded(activity) ?? []} loading={activity.loading} error={activity.error} />
           </div>
         )}

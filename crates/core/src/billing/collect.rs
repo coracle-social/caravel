@@ -121,47 +121,79 @@ pub(super) async fn reconcile_payments(
     Ok(())
 }
 
-/// Pay an invoice from the tenant's wallet, whose url is stored encrypted.
+/// Pay an invoice from the tenant's wallet, whose url is stored encrypted. Only a
+/// failure of the tenant's wallet is stored on the tenant; the platform's wallet
+/// making the Lightning invoice is logged instead.
 pub(super) async fn pay_with_nwc(
     core: &Core,
     tenant: &Tenant,
     encrypted_nwc_url: &str,
     invoice: &Invoice,
 ) -> Result<()> {
-    let result: Result<()> = async {
-        let nwc_url = core.config.platform_key.decrypt(encrypted_nwc_url)?;
-        let tenant_wallet = Wallet::from_url(&nwc_url)?;
-        let bolt11 = ensure_bolt11_for_invoice(core, invoice).await?;
-        let now = core.clock.now();
-
-        // A payment that errors but landed anyway, or an invoice paid meanwhile, is fine.
-        if let Err(error) = tenant_wallet.pay_invoice(&bolt11.lnbc, now).await
-            && !core.wallet.is_settled(&bolt11.lnbc, now).await.unwrap_or(false)
-            && !matches!(caravel_billing::tenants::queries::billing::get_invoice(core.db.pool(), &invoice.id).await, Ok(Some(paid)) if paid.paid_at.is_some())
-        {
+    let tenant_wallet = match core
+        .config
+        .platform_key
+        .decrypt(encrypted_nwc_url)
+        .and_then(|nwc_url| Wallet::from_url(&nwc_url))
+    {
+        Ok(wallet) => wallet,
+        Err(error) => {
+            caravel_billing::tenants::commands::set_tenant_nwc_error(
+                core.db.pool(),
+                &tenant.pubkey,
+                Some(&error.to_string()),
+            )
+            .await?;
             return Err(error.into());
         }
+    };
 
-        core.db
-            .with_tx(async |conn| {
-                caravel_billing::tenants::commands::set_tenant_nwc_error(&mut *conn, &tenant.pubkey, None).await?;
-                caravel_billing::tenants::commands::billing::mark_bolt11_settled(&mut *conn, &bolt11.id, now).await?;
-                caravel_billing::tenants::commands::billing::mark_invoice_paid(&mut *conn, &invoice.id, InvoiceMethod::Nwc, now).await
-            })
+    let bolt11 = ensure_bolt11_for_invoice(core, invoice)
+        .await
+        .inspect_err(|error| {
+            tracing::error!(invoice = %invoice.id, error = %error, "failed to make a lightning invoice");
+        })?;
+    let now = core.clock.now();
+
+    // A payment that errors but landed anyway, or an invoice paid meanwhile, is fine.
+    if let Err(error) = tenant_wallet.pay_invoice(&bolt11.lnbc, now).await
+        && !core
+            .wallet
+            .is_settled(&bolt11.lnbc, now)
             .await
-    }
-    .await;
-
-    if let Err(error) = &result {
+            .unwrap_or(false)
+        && !matches!(caravel_billing::tenants::queries::billing::get_invoice(core.db.pool(), &invoice.id).await, Ok(Some(paid)) if paid.paid_at.is_some())
+    {
         caravel_billing::tenants::commands::set_tenant_nwc_error(
             core.db.pool(),
             &tenant.pubkey,
             Some(&error.to_string()),
         )
         .await?;
+        return Err(error.into());
     }
 
-    result
+    core.db
+        .with_tx(async |conn| {
+            caravel_billing::tenants::commands::set_tenant_nwc_error(
+                &mut *conn,
+                &tenant.pubkey,
+                None,
+            )
+            .await?;
+            caravel_billing::tenants::commands::billing::mark_bolt11_settled(
+                &mut *conn, &bolt11.id, now,
+            )
+            .await?;
+            caravel_billing::tenants::commands::billing::mark_invoice_paid(
+                &mut *conn,
+                &invoice.id,
+                InvoiceMethod::Nwc,
+                now,
+            )
+            .await
+        })
+        .await
 }
 
 pub(super) async fn pay_with_card(

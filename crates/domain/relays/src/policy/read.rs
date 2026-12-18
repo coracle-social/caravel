@@ -41,6 +41,15 @@ impl RelaySnapshot {
             return reader == Some(&event.pubkey);
         }
 
+        // A gift wrap goes only to a recipient it names, managers included. A counted
+        // group's query already left out the wraps addressed to nobody reading.
+        if kinds::GIFT_WRAPS.contains(&event.kind)
+            && let Some(tag_values) = event.tag_values
+            && !reader.is_some_and(|reader| tag_values.contains(&format!("p:{}", reader.to_hex())))
+        {
+            return false;
+        }
+
         if UNREADABLE_KINDS.contains(&event.kind) {
             return false;
         }

@@ -110,7 +110,8 @@ pub async fn page_events(
 /// A relay's unexpired events matching a filter that `is_visible` admits, newest
 /// first with ties broken by id, at most `max_limit` of them whatever the filter
 /// asks. The limit counts only admitted events, so hidden ones never shorten the
-/// result while older matches remain. Only `authed` sees the events they scheduled.
+/// result while older matches remain. Only `authed` sees the events they scheduled,
+/// and the gift wraps addressed to them.
 pub async fn query_events(
     db: impl PgExecutor<'_> + Copy,
     relay_id: &str,
@@ -151,7 +152,7 @@ pub async fn query_events(
 /// A page of at most `batch` of a relay's unexpired events matching a filter, newest
 /// first with ties broken by id, picking up after `after`, and where the next page
 /// starts if this one was full. The filter's limit is the caller's to apply. Only
-/// `authed` sees the events they scheduled.
+/// `authed` sees the events they scheduled, and the gift wraps addressed to them.
 pub async fn scan_events(
     db: impl PgExecutor<'_>,
     relay_id: &str,
@@ -167,6 +168,7 @@ pub async fn scan_events(
 
     let mut query = QueryBuilder::<Postgres>::new(SELECT_EVENT);
     push_filter(&mut query, relay_id, filter, now, authed);
+    push_addressed(&mut query, authed);
     if let Some(after) = after {
         query
             .push(" AND (created_at < ")
@@ -197,7 +199,8 @@ pub async fn scan_events(
 }
 
 /// The heads of a relay's unexpired events matching a filter, oldest first, or
-/// `None` if there are more than `max`.
+/// `None` if there are more than `max`. Only `authed` sees the events they
+/// scheduled, and the gift wraps addressed to them.
 pub async fn query_event_heads(
     db: impl PgExecutor<'_>,
     relay_id: &str,
@@ -213,6 +216,7 @@ pub async fn query_event_heads(
     let mut query =
         QueryBuilder::<Postgres>::new("SELECT id, pubkey, created_at, kind, tag_values FROM event");
     push_filter(&mut query, relay_id, filter, now, authed);
+    push_addressed(&mut query, authed);
     query
         .push(" ORDER BY created_at, id LIMIT ")
         .push_bind(max as i64 + 1);
@@ -226,7 +230,8 @@ pub async fn query_event_heads(
 
 /// A relay's unexpired events matching any of `filters`, each counted once, in
 /// groups that share what the rules read, so a caller can count only those a
-/// reader may see. A filter's limit bounds what is sent, not what is counted.
+/// reader may see. A filter's limit bounds what is sent, not what is counted. Only
+/// `authed` sees the events they scheduled, and the gift wraps addressed to them.
 pub async fn count_event_groups(
     db: impl PgExecutor<'_>,
     relay_id: &str,
@@ -254,6 +259,7 @@ pub async fn count_event_groups(
         first_value('h'),
     ));
     push_scope(&mut query, relay_id, now, authed);
+    push_addressed(&mut query, authed);
     query.push(" AND (");
     for (index, filter) in filters.iter().enumerate() {
         if index > 0 {
@@ -376,6 +382,22 @@ fn push_scope(
         .push(" OR pubkey = ANY(")
         .push_bind(authed)
         .push("))");
+}
+
+/// Constrain a query to the gift wraps addressed to one of `authed`, leaving every
+/// other kind alone.
+fn push_addressed(query: &mut QueryBuilder<'_, Postgres>, authed: &[PublicKey]) {
+    let wraps: Vec<i32> = kinds::GIFT_WRAPS.iter().copied().map(i32::from).collect();
+    let addressed: Vec<String> = authed
+        .iter()
+        .map(|pubkey| format!("p:{}", pubkey.to_hex()))
+        .collect();
+    query
+        .push(" AND (kind <> ALL(")
+        .push_bind(wraps)
+        .push(") OR tag_values && ")
+        .push_bind(addressed)
+        .push(")");
 }
 
 /// A filter's conditions, each led by ` AND`. A tag constraint on a multi-letter

@@ -167,9 +167,11 @@ impl RelaySnapshot {
         Ok(())
     }
     fn is_for_member(&self, event: &Event) -> bool {
-        matches!(event.kind, kinds::ZAP_RECEIPT | kinds::GIFT_WRAP)
-            && event.tags.find_all("p").any(|tag| {
-                PublicKey::from_hex(tag.value()).is_ok_and(|pubkey| self.has_access(&pubkey))
-            })
+        matches!(
+            event.kind,
+            kinds::ZAP_RECEIPT | kinds::GIFT_WRAP | kinds::EPHEMERAL_GIFT_WRAP
+        ) && event.tags.find_all("p").any(|tag| {
+            PublicKey::from_hex(tag.value()).is_ok_and(|pubkey| self.has_access(&pubkey))
+        })
     }
 }

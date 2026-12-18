@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 /// The NIPs every relay supports.
-const SUPPORTED_NIPS: [u16; 11] = [1, 9, 11, 40, 42, 43, 45, 50, 62, 70, 77];
+const SUPPORTED_NIPS: [u16; 12] = [1, 9, 11, 40, 42, 43, 45, 50, 59, 62, 70, 77];
 
 /// What a relay states about itself in its information document. A relay's own
 /// row decides these; the process serving it adds its limits.

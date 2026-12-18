@@ -347,8 +347,8 @@ impl RelayInstance {
 
         let state = self.state();
         let now = self.core.clock.now();
-        let facts = EventFacts::of(event);
         let stored = StoredEvent::from_event(event);
+        let facts = EventFacts::of_head(&stored.head);
         let mut signed: Option<RawEvent> = None;
         let mut stripped: Option<RawEvent> = None;
 

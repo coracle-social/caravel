@@ -1081,6 +1081,90 @@ async fn ephemeral_events_are_delivered_but_not_stored() {
 }
 
 #[tokio::test]
+async fn an_ephemeral_gift_wrap_reaches_its_recipient_from_an_unauthenticated_sender() {
+    let server = Server::start().await;
+    let (relay, owner) = server.relay().await;
+    let host = relay.canonical_host();
+    let mut reader = server.connect(&host).await;
+    reader.auth(&owner, server.now()).await;
+    reader
+        .req("live", json!({"kinds": [kinds::EPHEMERAL_GIFT_WRAP]}))
+        .await;
+
+    let mut writer = server.connect(&host).await;
+    let wrap = sign_event(
+        &SecretKey::generate(),
+        kinds::EPHEMERAL_GIFT_WRAP,
+        "sealed",
+        &[&["p", &owner.public_key().to_hex()]],
+        server.now(),
+    );
+    assert!(writer.publish(&wrap).await.0);
+    assert_eq!(reader.recv().await.unwrap()[2]["id"], wrap.id.to_hex());
+
+    let (stored, _) = reader
+        .req("stored", json!({"kinds": [kinds::EPHEMERAL_GIFT_WRAP]}))
+        .await;
+    assert!(stored.is_empty());
+}
+
+#[tokio::test]
+async fn a_gift_wrap_is_served_only_to_the_recipient_it_names() {
+    let server = Server::start().await;
+    let (relay, owner) = server.relay().await;
+    let host = relay.canonical_host();
+    let member = SecretKey::generate();
+    caravel_core::management::add_member(&server.core, &relay, &member.public_key().to_hex())
+        .await
+        .unwrap();
+    server.relays.reload(&relay.id).await.unwrap();
+
+    let wraps = json!({"kinds": kinds::GIFT_WRAPS});
+    let mut recipient = server.connect(&host).await;
+    recipient.auth(&member, server.now()).await;
+    recipient.req("live", wraps.clone()).await;
+    let mut manager = server.connect(&host).await;
+    manager.auth(&owner, server.now()).await;
+    manager.req("live", wraps.clone()).await;
+
+    let mut sender = server.connect(&host).await;
+    let wrap = |kind| {
+        sign_event(
+            &SecretKey::generate(),
+            kind,
+            "sealed",
+            &[&["p", &member.public_key().to_hex()]],
+            server.now(),
+        )
+    };
+    let (stored, ephemeral) = (wrap(kinds::GIFT_WRAP), wrap(kinds::EPHEMERAL_GIFT_WRAP));
+    assert!(sender.publish(&stored).await.0);
+    assert!(sender.publish(&ephemeral).await.0);
+
+    assert_eq!(recipient.recv().await.unwrap()[2]["id"], stored.id.to_hex());
+    assert_eq!(
+        recipient.recv().await.unwrap()[2]["id"],
+        ephemeral.id.to_hex()
+    );
+    assert!(manager.is_quiet().await);
+
+    let (served, _) = recipient.req("stored", wraps.clone()).await;
+    assert_eq!(served.len(), 1);
+    assert_eq!(served[0]["id"], stored.id.to_hex());
+    let (served, _) = manager.req("stored", wraps.clone()).await;
+    assert!(served.is_empty());
+
+    assert_eq!(
+        count(&mut recipient, vec![wraps.clone()]).await,
+        json!(["COUNT", "c", {"count": 1}])
+    );
+    assert_eq!(
+        count(&mut manager, vec![wraps]).await,
+        json!(["COUNT", "c", {"count": 0}])
+    );
+}
+
+#[tokio::test]
 async fn a_deactivated_relay_closes_its_connections_and_stops_answering() {
     let server = Server::start().await;
     let (relay, owner) = server.relay().await;

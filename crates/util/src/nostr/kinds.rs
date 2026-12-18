@@ -36,6 +36,8 @@ pub const ROOM_LIST: u16 = 10009;
 
 pub const RELAY_MEMBERS: u16 = 13534;
 
+pub const EPHEMERAL_GIFT_WRAP: u16 = 21059;
+
 pub const CLIENT_AUTH: u16 = 22242;
 
 pub const BLOSSOM_AUTH: u16 = 24242;
@@ -53,6 +55,8 @@ pub const APP_DATA: u16 = 30078;
 pub const PUSH_SUBSCRIPTION: u16 = 30390;
 
 pub const RELAY_ROLE: u16 = 33534;
+
+pub const GIFT_WRAPS: [u16; 2] = [GIFT_WRAP, EPHEMERAL_GIFT_WRAP];
 
 /// The NIP-29 room kinds.
 pub mod rooms {

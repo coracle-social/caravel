@@ -154,8 +154,8 @@ impl Pusher {
         event: &Event,
         now: i64,
     ) {
-        let facts = EventFacts::of(event);
         let stored = StoredEvent::from_event(event);
+        let facts = EventFacts::of_head(&stored.head);
 
         for subscription in subscriptions {
             let reader = [subscription.pubkey];

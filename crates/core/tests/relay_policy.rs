@@ -45,6 +45,7 @@ fn facts(kind: u16, pubkey: PublicKey) -> EventFacts<'static> {
         pubkey,
         room: None,
         created_at: Some(NOW),
+        tag_values: Some(&[]),
     }
 }
 
@@ -109,14 +110,16 @@ fn a_gift_wrap_or_zap_for_a_member_needs_no_authentication() {
     let f = fixture();
     let member = f.member.public_key();
 
-    let wrap = sign_event(
-        &f.stranger,
-        kinds::GIFT_WRAP,
-        "sealed",
-        &[&["p", &member.to_hex()]],
-        NOW,
-    );
-    assert_eq!(f.snapshot.admit_write(&wrap, &[], NOW), Ok(()));
+    for kind in [kinds::GIFT_WRAP, kinds::EPHEMERAL_GIFT_WRAP] {
+        let wrap = sign_event(
+            &f.stranger,
+            kind,
+            "sealed",
+            &[&["p", &member.to_hex()]],
+            NOW,
+        );
+        assert_eq!(f.snapshot.admit_write(&wrap, &[], NOW), Ok(()), "{kind}");
+    }
 
     let zap = sign_event(
         &f.stranger,
@@ -314,6 +317,35 @@ fn reading_needs_authentication_unless_anonymous_reads_are_on() {
 }
 
 #[test]
+fn a_gift_wrap_goes_only_to_the_recipients_it_names() {
+    let f = fixture();
+    let anonymous = RelaySnapshot {
+        anonymous_read: true,
+        ..f.snapshot.clone()
+    };
+    let (owner, member) = (f.owner.public_key(), f.member.public_key());
+    let addressed = [format!("p:{}", member.to_hex())];
+
+    for kind in kinds::GIFT_WRAPS {
+        let wrap = EventFacts {
+            tag_values: Some(&addressed),
+            ..facts(kind, f.stranger.public_key())
+        };
+
+        assert!(anonymous.can_receive(Some(&member), wrap, NOW), "{kind}");
+        assert!(
+            !anonymous.can_receive(Some(&owner), wrap, NOW),
+            "a manager is not a recipient: {kind}"
+        );
+        assert!(!anonymous.can_receive(None, wrap, NOW), "{kind}");
+        assert!(
+            anonymous.can_any_receive(&[owner, member], wrap, NOW),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
 fn a_private_relay_is_read_only_by_its_members() {
     let f = fixture();
     assert_eq!(f.snapshot.admit_req(&[f.member.public_key()]), Ok(()));
@@ -390,6 +422,7 @@ fn in_room<'a>(kind: u16, pubkey: PublicKey, room: &'a str) -> EventFacts<'a> {
         pubkey,
         room: Some(room),
         created_at: Some(NOW),
+        tag_values: Some(&[]),
     }
 }
 

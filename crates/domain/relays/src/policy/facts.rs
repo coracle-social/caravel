@@ -1,20 +1,9 @@
 //! The facts about an event the rules weigh.
 
-use coracle_lib::events::Event;
-
 use crate::events::{EventGroup, EventHead};
 use crate::policy::EventFacts;
 
 impl<'a> EventFacts<'a> {
-    pub fn of(event: &'a Event) -> Self {
-        Self {
-            kind: event.kind,
-            pubkey: event.pubkey,
-            room: crate::rooms::room_id(event),
-            created_at: Some(event.created_at),
-        }
-    }
-
     pub fn of_head(head: &'a EventHead) -> Self {
         Self {
             kind: head.kind,
@@ -23,6 +12,7 @@ impl<'a> EventFacts<'a> {
                 .tag(crate::rooms::room_tag(head.kind))
                 .filter(|room| !room.is_empty()),
             created_at: Some(head.created_at),
+            tag_values: Some(&head.tag_values),
         }
     }
 
@@ -36,6 +26,7 @@ impl<'a> EventFacts<'a> {
             pubkey: group.pubkey,
             room: room.filter(|room| !room.is_empty()),
             created_at: None,
+            tag_values: None,
         }
     }
 }

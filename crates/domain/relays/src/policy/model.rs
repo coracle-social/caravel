@@ -64,6 +64,9 @@ pub struct EventFacts<'a> {
     pub room: Option<&'a str>,
     /// When the event is dated, or `None` for a group of events counted together.
     pub created_at: Option<i64>,
+    /// The event's single-letter tags as `name:value`, or `None` for a group of
+    /// events counted together.
+    pub tag_values: Option<&'a [String]>,
 }
 
 /// How a join request is admitted.

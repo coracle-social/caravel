@@ -14,7 +14,7 @@ export function confirmation(action: TenantAction, label: string, owed: number, 
         details: [
           "Their billing is brought up to date first, and their saved card is synced with Stripe.",
           "Each invoice is charged to their Lightning wallet if one is connected, otherwise their card.",
-          "A failed charge is recorded on the tenant, as it would be overnight.",
+          "A failed charge is recorded on the tenant, as it would be by the hourly billing run.",
         ],
         confirmLabel: "Yes, charge now",
         busyLabel: "Charging...",

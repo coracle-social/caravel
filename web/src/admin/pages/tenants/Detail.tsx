@@ -92,13 +92,16 @@ export default function Detail() {
   const [pending, setPending] = createSignal<TenantAction>()
   const [busy, setBusy] = createSignal(false)
 
+  // A charge that fails leaves the invoice open and its reason on the tenant, for the banner.
   async function charge() {
     await reconcileTenant(pubkey())
-    const failures: string[] = []
-    for (const invoice of listPayableInvoices(await listTenantInvoices(pubkey()))) {
-      await reconcileInvoice(invoice.id).catch(e => failures.push(formatError(e, "charge failed")))
+    const open = listPayableInvoices(await listTenantInvoices(pubkey()))
+    let unpaid = 0
+    for (const invoice of open) {
+      const charged = await reconcileInvoice(invoice.id)
+      if (charged.paid_at == null) unpaid += 1
     }
-    if (failures.length) setToastMessage(`Charging failed: ${failures[0]}`)
+    if (unpaid) setToastMessage(`Couldn't charge ${unpaid} of ${open.length} ${open.length === 1 ? "invoice" : "invoices"}`)
     else setToastMessage("Charged", "success")
   }
 
@@ -142,7 +145,7 @@ export default function Detail() {
     const t = loaded(tenant)
     if (!t || t.banned_at != null || (!paymentFailing(t) && t.churned_at == null)) return undefined
     const oldest = payable()[0]
-    const source = t.stripe_error ? `Stripe said: “${t.stripe_error}”` : t.nwc_error ? `Their wallet said: “${t.nwc_error}”` : ""
+    const source = t.stripe_error ? `Stripe said: “${t.stripe_error}”` : t.nwc_error ? `Their wallet couldn't be charged: “${t.nwc_error}”` : ""
     const owing = oldest
       ? `${formatUsd(owed())} is open on ${payable().length === 1 ? "the invoice" : `${payable().length} invoices, the oldest`} for ${shortPeriod(oldest.period_start, oldest.period_end)}.`
       : ""

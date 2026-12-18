@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+pub mod bitcoin;
 pub mod stripe;
 
 use anyhow::{Result, anyhow};

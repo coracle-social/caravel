@@ -34,7 +34,7 @@ use caravel_util::db::Db;
 use caravel_util::livekit::Livekit;
 use caravel_util::nostr::Key;
 use caravel_util::outbound::Outbound;
-use caravel_util::{robot::Robot, stripe::Stripe, wallet::Wallet};
+use caravel_util::{bitcoin::Bitcoin, robot::Robot, stripe::Stripe, wallet::Wallet};
 
 pub use caravel_util::error::{Error, Result};
 
@@ -49,6 +49,8 @@ pub struct Core {
     pub robot: Robot,
     /// The platform's wallet, which issues the Lightning invoices tenants pay.
     pub wallet: Wallet,
+    /// The Bitcoin price, which Lightning invoices are priced at.
+    pub bitcoin: Bitcoin,
     /// Where relays' media is stored.
     pub blobs: Blobs,
     /// The LiveKit server, when calls are set up.

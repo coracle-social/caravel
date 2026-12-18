@@ -15,7 +15,7 @@ use caravel_util::clock::Clock;
 use caravel_util::db::Db;
 use caravel_util::livekit::Livekit;
 use caravel_util::outbound::Outbound;
-use caravel_util::{robot::Robot, stripe::Stripe, wallet::Wallet};
+use caravel_util::{bitcoin::Bitcoin, robot::Robot, stripe::Stripe, wallet::Wallet};
 use caravel_worker as workers;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -120,6 +120,7 @@ async fn build_core(settings: &config::Settings) -> Result<Core> {
         stripe: build_stripe(settings),
         robot: build_robot(settings)?,
         wallet: build_wallet(settings)?,
+        bitcoin: Bitcoin::new(),
         blobs: build_blobs(settings)?,
         livekit: build_livekit(settings)?,
         outbound: Outbound::new(Duration::from_secs(10))?,

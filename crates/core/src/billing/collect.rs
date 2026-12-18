@@ -3,7 +3,6 @@
 
 use caravel_billing::tenants::Tenant;
 use caravel_billing::tenants::{Bolt11, Checkout, Invoice, InvoiceMethod};
-use caravel_util::bitcoin;
 use caravel_util::error::{Error, Result};
 use caravel_util::stripe::Charge;
 
@@ -397,7 +396,7 @@ pub async fn ensure_bolt11_for_invoice(core: &Core, invoice: &Invoice) -> Result
     }
 
     let expiry: i64 = 3600;
-    let msats = bitcoin::usd_cents_to_msats(invoice.amount).await?;
+    let msats = core.bitcoin.usd_cents_to_msats(invoice.amount).await?;
     let lnbc = core
         .wallet
         .make_invoice(msats, "Relay subscription payment", expiry as u64, now)

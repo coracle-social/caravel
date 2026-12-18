@@ -276,14 +276,6 @@ pub mod testing {
             url
         }
 
-        /// A new unpaid invoice, as a wallet on the network makes one.
-        pub fn invoice(&self) -> String {
-            let mut network = self.network.lock().unwrap();
-            let invoice = format!("lnbcfake{}", network.invoices.len());
-            network.invoices.insert(invoice.clone(), false);
-            invoice
-        }
-
         pub fn is_paid(&self, invoice: &str) -> bool {
             self.network.lock().unwrap().invoices[invoice]
         }

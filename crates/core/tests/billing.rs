@@ -17,6 +17,7 @@ use caravel_core::{Core, billing, hosting, testing};
 use caravel_util::error::Error;
 use caravel_util::wallet::Wallet;
 use caravel_util::wallet::testing::{FakeLightning, Payer};
+use common::bitcoin::FakeBitcoin;
 use common::stripe::FakeStripe;
 use common::*;
 
@@ -772,21 +773,31 @@ async fn a_tenant_wallet_pays_only_when_the_platform_wallet_is_paid() -> Result<
         create_relay(&core, tenant, PLAN_BASIC).await?;
         reconcile(&core, tenant).await?;
     }
-    let paid = make_payable(&core, &lightning, &honest).await?;
-    let unpaid = make_payable(&core, &lightning, &liar).await?;
 
     for tenant in [&honest, &liar] {
         let pass = get_tenant(&core, tenant).await?;
         billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
     }
 
-    assert!(lightning.is_paid(&paid[0]));
-    assert_eq!(
-        invoices(&core, &honest).await?[0].method,
-        Some(InvoiceMethod::Nwc)
-    );
-    assert!(!lightning.is_paid(&unpaid[0]));
-    assert!(invoices(&core, &liar).await?[0].paid_at.is_none());
+    let honest_invoice = invoices(&core, &honest).await?[0].clone();
+    let paid = caravel_billing::tenants::queries::billing::get_bolt11_for_invoice(
+        core.db.pool(),
+        &honest_invoice.id,
+    )
+    .await?
+    .expect("collecting made a Lightning invoice");
+    assert!(lightning.is_paid(&paid.lnbc));
+    assert_eq!(honest_invoice.method, Some(InvoiceMethod::Nwc));
+
+    let liar_invoice = invoices(&core, &liar).await?[0].clone();
+    let unpaid = caravel_billing::tenants::queries::billing::get_bolt11_for_invoice(
+        core.db.pool(),
+        &liar_invoice.id,
+    )
+    .await?
+    .expect("collecting made a Lightning invoice");
+    assert!(!lightning.is_paid(&unpaid.lnbc));
+    assert!(liar_invoice.paid_at.is_none());
     assert_eq!(
         get_tenant(&core, &liar).await?.nwc_error.as_deref(),
         Some("it said it paid, but no payment arrived")
@@ -809,7 +820,6 @@ async fn a_failing_wallet_is_asked_once_a_pass() -> Result<()> {
         create_relay(&core, &tenant, PLAN_BASIC).await?;
         reconcile(&core, &tenant).await?;
     }
-    make_payable(&core, &lightning, &tenant).await?;
     assert_eq!(invoices(&core, &tenant).await?.len(), 3);
 
     let pass = get_tenant(&core, &tenant).await?;
@@ -828,44 +838,15 @@ async fn a_failing_wallet_is_asked_once_a_pass() -> Result<()> {
 }
 
 /// A core whose platform wallet is on a fake Lightning network, with a fake
-/// Stripe, so collecting reaches neither.
+/// Bitcoin price and a fake Stripe, so collecting reaches none of them.
 async fn core_on_lightning() -> (Core, FakeLightning) {
     let lightning = FakeLightning::start().await;
+    let bitcoin = FakeBitcoin::start(100_000.0).await;
     let stripe = FakeStripe::start().await;
     let mut core = core().await;
+    core.bitcoin = bitcoin.bitcoin();
     core.stripe = stripe.stripe();
     core.wallet = Wallet::allowing_private(&lightning.wallet(Payer::Honest))
         .expect("a fake wallet's url parses");
     (core, lightning)
-}
-
-/// Give each of the tenant's open invoices a Lightning invoice on `lightning`, as
-/// the platform's wallet makes one, sparing the live price lookup that pricing a
-/// new one needs.
-async fn make_payable(
-    core: &Core,
-    lightning: &FakeLightning,
-    tenant_pubkey: &str,
-) -> Result<Vec<String>> {
-    let now = core.clock.now();
-    let mut made = Vec::new();
-    for invoice in caravel_billing::tenants::queries::billing::list_open_invoices_for_tenant(
-        core.db.pool(),
-        tenant_pubkey,
-    )
-    .await?
-    {
-        let lnbc = lightning.invoice();
-        caravel_billing::tenants::commands::billing::insert_bolt11(
-            core.db.pool(),
-            &invoice.id,
-            &lnbc,
-            1000,
-            now + 3600,
-            now,
-        )
-        .await?;
-        made.push(lnbc);
-    }
-    Ok(made)
 }

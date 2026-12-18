@@ -6,7 +6,9 @@ use std::sync::Arc;
 use caravel_util::blobs::Blobs;
 use caravel_util::livekit::Livekit;
 use caravel_util::outbound::Outbound;
-use caravel_util::{robot::Robot, robot::RobotProfile, stripe::Stripe, wallet::Wallet};
+use caravel_util::{
+    bitcoin::Bitcoin, robot::Robot, robot::RobotProfile, stripe::Stripe, wallet::Wallet,
+};
 
 use crate::Core;
 use caravel_util::clock::Clock;
@@ -26,6 +28,9 @@ pub const API_URL: &str = "http://app.relay.test/api";
 pub const LEGACY_API_URL: &str = "http://api.relay.test";
 
 const DEAD_RELAY: &str = "ws://127.0.0.1:1";
+
+/// The Bitcoin price API test cores ask, which isn't there.
+const BITCOIN_API: &str = "http://127.0.0.1:1";
 
 /// The LiveKit server test cores call, which isn't there.
 pub const LIVEKIT_URL: &str = "ws://127.0.0.1:1";
@@ -71,6 +76,7 @@ pub async fn core(admin_pubkey: &str) -> Core {
             "nostr+walletconnect://{wallet_pubkey}?relay={DEAD_RELAY}&secret={wallet_secret}"
         ))
         .expect("invalid wallet url"),
+        bitcoin: Bitcoin::with_api(BITCOIN_API),
         blobs: Blobs::memory(),
         livekit: Some(
             Livekit::new(LIVEKIT_URL, "test-key", "test-secret").expect("invalid livekit"),

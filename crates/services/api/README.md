@@ -42,10 +42,10 @@ Tenants:
 
 - `GET`, `PUT /tenants/{pubkey}` — `PUT` takes `{nwc_url}`, stored encrypted; an empty string removes it. A tenant shows `payouts_ready`, whether Stripe last said its payout account could take payouts, but not the account
 - `GET /tenants/{pubkey}/relays`, `GET /tenants/{pubkey}/invoices`
-- `GET /tenants/{pubkey}/invoices/draft` — an unsaved invoice for what is owed so far this period, or null
+- `GET /tenants/{pubkey}/invoices/draft` — the draft: an unsaved invoice for the charges no invoice has billed yet, or null
 - `GET /tenants/{pubkey}/invoices/draft/items`
 - `POST /tenants/{pubkey}/reconcile` — bring billing up to date without charging
-- `POST /tenants/{pubkey}/collect` — bring billing up to date and charge what's owed, oldest invoice first, stopping at the first that can't be paid
+- `POST /tenants/{pubkey}/collect` — bring billing up to date and charge open invoices, oldest first, stopping at the first that can't be paid; once none is left open, bill the draft and charge that too
 - `GET /tenants/{pubkey}/stripe/session?return_url=` — a Stripe billing portal url (the tenant only)
 - `GET /tenants/{pubkey}/payouts` — `{account_id, ready, reason, fee_percent}`: whether the tenant's members can pay them, Stripe's code for what it still needs (`reason`, such as `requirements.past_due`), and the platform's cut
 - `POST /tenants/{pubkey}/payouts/onboard` — `{return_url?}`: a Stripe onboarding url, creating the tenant's payout account the first time (the tenant only)

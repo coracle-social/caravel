@@ -40,7 +40,7 @@ A **member** is a member of a tenant's relay.
 
 Billing (`crates/domain/billing`) is concerned with tenants and relays as billable entities, and with the services being billed for: relays and their settings, memberships, and so on.
 
-- **Tenants** — invoices, plans, usage, payouts.
+- **Tenants** — invoices, plans, usage, payouts. Priced activity becomes line items on the tenant's **draft**. Billing claims the draft's items onto an **invoice** for a fixed amount once they come to more than $1, but only while none of the tenant's invoices is open, so charges made meanwhile wait on the draft. A **payment** is an attempt to pay an open invoice: a Lightning invoice, a Checkout page or a card charge.
 - **Relays** — relay settings, relay activity, member billing, custom domains.
 
 The tenant and relay rows live here, so billing owns the model of a relay. What the relay itself does with one belongs to Relays.

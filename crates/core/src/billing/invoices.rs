@@ -1,4 +1,4 @@
-//! Reading invoices and what they charge for.
+//! Reading invoices and what they charge for, and billing the draft.
 
 use caravel_billing::tenants::BillingPeriod;
 use caravel_billing::tenants::Tenant;
@@ -46,8 +46,8 @@ pub async fn list_outstanding_items(core: &Core, tenant_pubkey: &str) -> Result<
     .await
 }
 
-/// The draft invoice: an unsaved invoice summing the tenant's outstanding items for
-/// the current period, or `None` when nothing is outstanding.
+/// The draft, as an unsaved invoice summing the tenant's outstanding items in the
+/// period they would be billed in now, or `None` when nothing is outstanding.
 pub async fn get_draft_invoice(core: &Core, tenant: &Tenant) -> Result<Option<Invoice>> {
     let now = core.clock.now();
     let Some(period) = BillingPeriod::at(tenant.billing_anchor, now) else {
@@ -76,4 +76,31 @@ pub async fn get_draft_invoice(core: &Core, tenant: &Tenant) -> Result<Option<In
         notified_at: None,
         method: None,
     }))
+}
+
+// --- Billing ---
+
+/// Bill the tenant's draft in the current period, unless an invoice of theirs is
+/// open or the draft comes to $1 or less. Admins' invoices are cut, so the ledger
+/// shows their usage, but issued paid.
+pub(super) async fn bill_draft(core: &Core, tenant: &Tenant) -> Result<Option<Invoice>> {
+    let now = core.clock.now();
+    let Some(period) = BillingPeriod::at(tenant.billing_anchor, now) else {
+        return Ok(None);
+    };
+
+    let comped = core.config.is_admin(&tenant.pubkey);
+    core.db
+        .with_tx(async |conn| {
+            caravel_billing::tenants::queries::lock_tenant(conn, &tenant.pubkey).await?;
+            caravel_billing::tenants::commands::billing::bill_outstanding_items(
+                conn,
+                &tenant.pubkey,
+                &period,
+                comped,
+                now,
+            )
+            .await
+        })
+        .await
 }

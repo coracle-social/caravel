@@ -417,6 +417,33 @@ async fn overage_is_billed_in_arrears_at_the_tier_the_period_closed_on() -> Resu
     Ok(())
 }
 
+// A tenant has one open invoice at most, so a charge made while one is open waits
+// on the draft until it is paid.
+#[tokio::test]
+async fn a_charge_waits_on_the_draft_while_an_invoice_is_open() -> Result<()> {
+    let core = core().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+
+    // 28 of the period's 31 days remain: 500 * 28/31 = 451.61.
+    travel(&core, day(2026, 1, 10));
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+    assert_eq!(invoice_amounts(&core, &tenant).await?, vec![500]);
+    assert_eq!(outstanding(&core, &tenant).await?, 452);
+
+    // Paid by hand, the open invoice no longer holds the draft back.
+    pay_invoices(&core, &tenant).await?;
+    reconcile(&core, &tenant).await?;
+    assert_eq!(invoice_amounts(&core, &tenant).await?, vec![500, 452]);
+    assert_eq!(outstanding(&core, &tenant).await?, 0);
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_unpaid_invoice_churns_at_the_end_of_grace_and_a_return_forgives_it() -> Result<()> {
     let core = core().await;
@@ -965,10 +992,11 @@ async fn a_tenant_wallet_pays_only_when_the_platform_wallet_is_paid() -> Result<
     Ok(())
 }
 
-// A wallet that can't pay the oldest invoice isn't asked to pay the newer ones, so
-// a pass sends it one request however many are open.
+// A wallet that can't pay leaves the first invoice open, and the relays created
+// after it wait on the draft. Once a wallet that can pay is connected, one pass pays
+// the open invoice, bills the draft and pays that too.
 #[tokio::test]
-async fn a_failing_wallet_is_asked_once_a_pass() -> Result<()> {
+async fn a_wallet_that_pays_the_open_invoice_pays_the_draft_in_the_same_pass() -> Result<()> {
     let (core, lightning) = core_on_lightning().await;
 
     travel(&core, day(2026, 1, 7));
@@ -977,21 +1005,25 @@ async fn a_failing_wallet_is_asked_once_a_pass() -> Result<()> {
     for hour in 0..3 {
         travel(&core, day(2026, 1, 7) + hour * 3600);
         create_relay(&core, &tenant, PLAN_BASIC).await?;
-        reconcile(&core, &tenant).await?;
+        let pass = get_tenant(&core, &tenant).await?;
+        billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
     }
-    assert_eq!(invoices(&core, &tenant).await?.len(), 3);
 
+    // The later two each have 30 days and some hours of 31 left, which round to all
+    // 31: 500 + 500.
+    assert_eq!(invoice_amounts(&core, &tenant).await?, vec![500]);
+    assert!(invoices(&core, &tenant).await?[0].paid_at.is_none());
+    assert_eq!(outstanding(&core, &tenant).await?, 1000);
+
+    hosting::set_tenant_nwc_url(&core, &tenant, &lightning.wallet(Payer::Honest)).await?;
     let pass = get_tenant(&core, &tenant).await?;
     billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
 
-    assert_eq!(lightning.requests("pay_invoice"), 1);
+    assert_eq!(invoice_amounts(&core, &tenant).await?, vec![500, 1000]);
     for invoice in invoices(&core, &tenant).await? {
-        assert!(invoice.paid_at.is_none());
+        assert_eq!(invoice.method, Some(InvoiceMethod::Nwc));
     }
-    assert_eq!(
-        get_tenant(&core, &tenant).await?.nwc_error.as_deref(),
-        Some("INTERNAL: the wallet is broken")
-    );
+    assert_eq!(outstanding(&core, &tenant).await?, 0);
 
     Ok(())
 }

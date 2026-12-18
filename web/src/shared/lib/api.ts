@@ -494,7 +494,7 @@ export function collectTenant(pubkey: string) {
   return callApi<Tenant>("POST", `/tenants/${pubkey}/collect`)
 }
 
-// What's owed so far this period, as an unsaved invoice with the id "draft", or null.
+// What the tenant owes that no invoice has billed yet, as an unsaved invoice with the id "draft", or null.
 export function getDraftInvoice(pubkey: string) {
   return callApi<Invoice | null>("GET", `/tenants/${pubkey}/invoices/draft`)
 }

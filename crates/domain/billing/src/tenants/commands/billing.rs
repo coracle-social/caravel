@@ -7,16 +7,29 @@ use crate::tenants::BillingPeriod;
 use crate::tenants::{Bolt11, Checkout, Intent, Invoice, InvoiceItem, InvoiceMethod};
 use caravel_util::error::Result;
 
-/// Claim a tenant's outstanding items onto a new invoice, if they come to more
-/// than the minimum an invoice is cut for. A comped invoice is issued paid.
-pub async fn insert_invoice_for_outstanding_items(
+/// Bill a tenant's outstanding items onto a new invoice for exactly what they come
+/// to, unless an invoice of theirs is open or they come to no more than the minimum
+/// an invoice is cut for. A comped invoice is issued paid. Run it in the caller's
+/// transaction, holding the lock `lock_tenant` takes, so no invoice opens beside an
+/// open one and no item is billed twice.
+pub async fn bill_outstanding_items(
     conn: &mut PgConnection,
     tenant_pubkey: &str,
     period: &BillingPeriod,
     comped: bool,
     now: i64,
 ) -> Result<Option<Invoice>> {
-    let total = queries::billing::get_outstanding_total(&mut *conn, tenant_pubkey).await?;
+    if !queries::billing::list_open_invoices_for_tenant(&mut *conn, tenant_pubkey)
+        .await?
+        .is_empty()
+    {
+        return Ok(None);
+    }
+
+    let items =
+        queries::billing::list_outstanding_invoice_items_for_tenant(&mut *conn, tenant_pubkey)
+            .await?;
+    let total: i64 = items.iter().map(|item| item.amount).sum();
 
     // Up to $1 carries forward, so a small credit can't drop an invoice under Stripe's $0.50.
     if total <= 100 {
@@ -44,14 +57,12 @@ pub async fn insert_invoice_for_outstanding_items(
     .fetch_one(&mut *conn)
     .await?;
 
-    sqlx::query(
-        "UPDATE invoice_item SET invoice_id = $1
-         WHERE tenant_pubkey = $2 AND invoice_id IS NULL AND voided_at IS NULL",
-    )
-    .bind(&invoice.id)
-    .bind(tenant_pubkey)
-    .execute(&mut *conn)
-    .await?;
+    let item_ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+    sqlx::query("UPDATE invoice_item SET invoice_id = $1 WHERE id = ANY($2)")
+        .bind(&invoice.id)
+        .bind(&item_ids)
+        .execute(&mut *conn)
+        .await?;
 
     Ok(Some(invoice))
 }

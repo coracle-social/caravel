@@ -67,8 +67,9 @@ pub async fn list_invoices_for_tenant(
     .await?)
 }
 
-/// A tenant's open invoices, oldest first. Dunning retries each, and the oldest
-/// one's `created_at` starts the grace period.
+/// A tenant's open invoices, oldest first, the order collection pays them in. The
+/// oldest one's `created_at` starts the grace period, and the tenant is billed only
+/// while there are none.
 pub async fn list_open_invoices_for_tenant(
     db: impl PgExecutor<'_>,
     tenant_pubkey: &str,
@@ -184,16 +185,5 @@ pub async fn list_pending_checkouts_for_invoice(
     )
     .bind(invoice_id)
     .fetch_all(db)
-    .await?)
-}
-
-/// What a tenant's items no invoice has claimed come to.
-pub async fn get_outstanding_total(db: impl PgExecutor<'_>, tenant_pubkey: &str) -> Result<i64> {
-    Ok(sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(SUM(amount), 0)::bigint FROM invoice_item
-         WHERE tenant_pubkey = $1 AND invoice_id IS NULL AND voided_at IS NULL",
-    )
-    .bind(tenant_pubkey)
-    .fetch_one(db)
     .await?)
 }

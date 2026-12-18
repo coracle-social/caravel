@@ -2,13 +2,14 @@ import { Show } from "solid-js"
 import StatusBadge from "@/shared/components/StatusBadge"
 import { formatUsd } from "@/shared/lib/format"
 
-// An invoice, or this period's draft, in the tenant's payment history.
+// An invoice, or the draft of what's not billed yet, in the tenant's payment history.
 type InvoiceListItemProps = {
   amount: number
   status: string
   periodLabel: string
   method?: string
   isDraft?: boolean
+  note?: string
   isOpen?: boolean
   onPay?: () => void
   onPrintPdf: () => void
@@ -30,8 +31,8 @@ export default function InvoiceListItem(props: InvoiceListItemProps) {
           <Show when={props.periodLabel}>
             <p class="text-xs text-gray-500 mt-0.5">{props.periodLabel}</p>
           </Show>
-          <Show when={props.isDraft}>
-            <p class="text-xs text-gray-400 mt-1">Charges accruing this period. You'll be invoiced once a balance is due.</p>
+          <Show when={props.note}>
+            <p class="text-xs text-gray-400 mt-1">{props.note}</p>
           </Show>
         </div>
         <div class="flex items-center gap-2 flex-shrink-0">

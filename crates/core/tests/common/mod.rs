@@ -110,9 +110,9 @@ pub async fn record_usage(
 }
 
 /// One pass of billing for a tenant, as the hourly loop runs it but without
-/// collecting payment, so every invoice it cuts stays open. An open invoice churns
-/// its tenant seven days later; scenarios not about dunning use
-/// [`reconcile_and_pay`].
+/// collecting payment, so the invoice it bills stays open and charges made after it
+/// wait on the draft. An open invoice churns its tenant seven days later; scenarios
+/// not about dunning use [`reconcile_and_pay`].
 pub async fn reconcile(core: &Core, tenant_pubkey: &str) -> Result<()> {
     let tenant = get_tenant(core, tenant_pubkey).await?;
     Ok(billing::reconcile_subscription(core, &tenant, Collection::Settle).await?)

@@ -11,6 +11,7 @@ import {
   banTenant,
   collectTenant,
   deleteTenant,
+  getDraftInvoice,
   getTenant,
   listPayableInvoices,
   listRelayActivity,
@@ -55,6 +56,7 @@ export default function Detail() {
   const [tenant, { refetch: refetchTenant }] = createResource(pubkey, getTenant)
   const [relays, { refetch: refetchRelays }] = createResource(pubkey, listTenantRelays)
   const [invoices, { refetch: refetchInvoices }] = createResource(pubkey, listTenantInvoices)
+  const [draft, { refetch: refetchDraft }] = createResource(pubkey, getDraftInvoice)
   const metadata = useProfileMetadata(pubkey)
   const loading = useMinLoading(() => tenant.loading && !tenant())
 
@@ -76,6 +78,8 @@ export default function Detail() {
   const payable = () => listPayableInvoices(loaded(invoices) ?? [])
   const owed = () => payable().reduce((total, invoice) => total + invoice.amount, 0)
   const paid = () => (loaded(invoices) ?? []).filter(invoice => invoice.paid_at != null).reduce((total, invoice) => total + invoice.amount, 0)
+  const unbilled = () => loaded(draft)?.amount ?? 0
+  const waiting = () => (unbilled() > 0 ? `, and ${formatUsd(unbilled())} more is waiting to be billed` : "")
   const label = () => profileName(metadata()) || shortenNpub(pubkey())
   const history = createMemo(() => {
     const t = loaded(tenant)
@@ -129,7 +133,7 @@ export default function Detail() {
     } catch (e) {
       setToastMessage(formatError(e, `Failed to ${action === "revoke" ? "revoke sessions" : `${action} tenant`}`))
     } finally {
-      await Promise.allSettled([refetchTenant(), refetchRelays(), refetchInvoices()])
+      await Promise.allSettled([refetchTenant(), refetchRelays(), refetchInvoices(), refetchDraft()])
       void refreshAll()
       setBusy(false)
     }
@@ -141,7 +145,7 @@ export default function Detail() {
     const oldest = payable()[0]
     const source = t.stripe_error ? `Stripe said: “${t.stripe_error}”` : t.nwc_error ? `Their wallet couldn't be charged: “${t.nwc_error}”` : ""
     const owing = oldest
-      ? `${formatUsd(owed())} is open on ${payable().length === 1 ? "the invoice" : `${payable().length} invoices, the oldest`} for ${shortPeriod(oldest.period_start, oldest.period_end)}.`
+      ? `${formatUsd(owed())} is open on ${payable().length === 1 ? "the invoice" : `${payable().length} invoices, the oldest`} for ${shortPeriod(oldest.period_start, oldest.period_end)}${waiting()}.`
       : ""
     const consequence =
       t.churned_at != null
@@ -245,7 +249,7 @@ export default function Detail() {
                       Invoices
                     </h2>
                     <span class="text-[13px] text-zinc-600">
-                      {formatUsd(paid())} paid in all{owed() > 0 ? `, ${formatUsd(owed())} open` : ""}
+                      {formatUsd(paid())} paid in all{owed() > 0 ? `, ${formatUsd(owed())} open${waiting()}` : ""}
                     </span>
                   </div>
                   <div class="mt-2">

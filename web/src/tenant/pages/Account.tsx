@@ -45,6 +45,11 @@ export default function Account() {
     }),
   )
 
+  const draftNote = () =>
+    billing.openInvoice()
+      ? "These charges will be invoiced once your open invoice is paid."
+      : "Charges accruing this period. You'll be invoiced once a balance is due."
+
   const nwc = createMemo<PaymentMethodState>(() => {
     const t = billing.tenant()
     if (!t) return { kind: "not_set_up" }
@@ -111,6 +116,7 @@ export default function Account() {
                       amount={draft().amount}
                       status="draft"
                       periodLabel={formatPeriod(draft().period_start, draft().period_end)}
+                      note={draftNote()}
                       onPrintPdf={() => void printInvoice(draft(), () => listDraftInvoiceItems(draft().tenant_pubkey))}
                       printing={printing()}
                     />

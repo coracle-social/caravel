@@ -106,19 +106,19 @@ async fn cut_invoice(api: &TestApi, tenant: &str, relay: &str, at: i64) -> Strin
                 },
             )
             .await?;
-            let invoice =
-                caravel_billing::tenants::commands::billing::insert_invoice_for_outstanding_items(
-                    conn,
-                    tenant,
-                    &BillingPeriod {
-                        start: at,
-                        end: at + 1,
-                    },
-                    false,
-                    at,
-                )
-                .await?
-                .ok_or_else(|| Error::internal("no invoice was cut"))?;
+            caravel_billing::tenants::queries::lock_tenant(conn, tenant).await?;
+            let invoice = caravel_billing::tenants::commands::billing::bill_outstanding_items(
+                conn,
+                tenant,
+                &BillingPeriod {
+                    start: at,
+                    end: at + 1,
+                },
+                false,
+                at,
+            )
+            .await?
+            .ok_or_else(|| Error::internal("no invoice was cut"))?;
             Ok::<_, Error>(invoice.id)
         })
         .await

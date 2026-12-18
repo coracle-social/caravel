@@ -34,8 +34,9 @@ pub async fn reconcile_tenant(
     ))
 }
 
-/// Bring the tenant's billing up to date and charge what they owe, oldest invoice
-/// first, without the reminder DM a failure would send.
+/// Bring the tenant's billing up to date and charge their open invoices, oldest
+/// first, stopping at the first that can't be paid; once none is left open, bill
+/// the draft and charge that too. A failure sends no reminder DM.
 pub async fn collect_tenant(
     State(core): State<Core>,
     Authed(actor): Authed,
@@ -49,7 +50,7 @@ pub async fn collect_tenant(
     ))
 }
 
-/// An unsaved invoice for what the tenant owes so far this period, or null.
+/// The draft: an unsaved invoice for the charges no invoice has billed yet, or null.
 pub async fn get_draft_invoice(
     State(core): State<Core>,
     Authed(actor): Authed,

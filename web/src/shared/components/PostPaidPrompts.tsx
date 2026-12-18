@@ -1,20 +1,20 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js"
-import { first, sortBy } from "@welshman/lib"
+import { first } from "@welshman/lib"
 import PaymentDialog from "@/shared/components/PaymentDialog"
 import PaymentSetup from "@/shared/components/PaymentSetup"
 import { account } from "@/shared/lib/account"
-import { invoiceStatus, listTenantInvoices, reconcileTenant, type Invoice } from "@/shared/lib/api"
+import { invoiceStatus, listPayableInvoices, listTenantInvoices, reconcileTenant, type Invoice } from "@/shared/lib/api"
+import { formatError } from "@/shared/lib/format"
 import { autopayConfigured } from "@/shared/lib/paymentMethod"
-import { refetchBilling, setBillingFlowActive } from "@/shared/lib/state"
+import { refetchBilling, setBillingFlowActive, setToastMessage } from "@/shared/lib/state"
 
 type Step =
   | { kind: "idle" }
-  | { kind: "starting" }
+  | { kind: "reconciling" }
   | { kind: "pay"; invoice: Invoice }
   | { kind: "setup" }
 
-// After a paid plan is picked, a tenant without automatic payments pays the
-// invoice it opened and then sets them up, while the banner stays quiet.
+// After a paid plan is picked, a tenant without automatic payments pays what's open, oldest first, then sets them up, while the banner stays quiet.
 export function usePostPaidFlow() {
   const [step, setStep] = createSignal<Step>({ kind: "idle" })
 
@@ -23,7 +23,7 @@ export function usePostPaidFlow() {
 
   // Whether the tenant is now being prompted, rather than paying automatically.
   async function start(): Promise<boolean> {
-    setStep({ kind: "starting" })
+    setStep({ kind: "reconciling" })
     try {
       const pubkey = account()!.pubkey
       const tenant = await reconcileTenant(pubkey)
@@ -32,8 +32,7 @@ export function usePostPaidFlow() {
         return false
       }
 
-      const open = (await listTenantInvoices(pubkey)).filter(inv => invoiceStatus(inv) === "open" && inv.amount > 0)
-      const invoice = first(sortBy(inv => -inv.period_start, open))
+      const invoice = first(listPayableInvoices(await listTenantInvoices(pubkey)))
       setStep(invoice ? { kind: "pay", invoice } : { kind: "setup" })
       return true
     } catch (e) {
@@ -42,7 +41,25 @@ export function usePostPaidFlow() {
     }
   }
 
-  return { step, setStep, start }
+  // Prompt for the next payable invoice once `shown` is paid, else go on to setup, so one left unpaid is never shown again.
+  async function advance(shown: Invoice) {
+    setStep({ kind: "reconciling" })
+    try {
+      const pubkey = account()!.pubkey
+      await reconcileTenant(pubkey)
+      const invoices = await listTenantInvoices(pubkey)
+      const isShownPaid = invoices.some(inv => inv.id === shown.id && invoiceStatus(inv) === "paid")
+      const invoice = isShownPaid ? first(listPayableInvoices(invoices)) : undefined
+      setStep(invoice ? { kind: "pay", invoice } : { kind: "setup" })
+    } catch (e) {
+      setToastMessage(formatError(e, "Failed to update billing"))
+      setStep({ kind: "setup" })
+    } finally {
+      refetchBilling()
+    }
+  }
+
+  return { step, setStep, start, advance }
 }
 
 type PostPaidFlow = ReturnType<typeof usePostPaidFlow>
@@ -61,10 +78,7 @@ export default function PostPaidPrompts(props: { flow: PostPaidFlow; onDone?: ()
             invoice={inv()}
             open={true}
             offerSetup={false}
-            onClose={() => {
-              refetchBilling()
-              props.flow.setStep({ kind: "setup" })
-            }}
+            onClose={() => void props.flow.advance(inv())}
           />
         )}
       </Show>

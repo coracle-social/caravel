@@ -161,7 +161,7 @@ export default function PaymentDialog(props: PaymentDialogProps) {
               </svg>
             </div>
             <p class="text-sm font-medium text-gray-900">Payment confirmed!</p>
-            <p class="text-xs text-gray-500">Thank you. Your account is up to date.</p>
+            <p class="text-xs text-gray-500">Thank you. Your payment was received.</p>
             <Show when={(props.offerSetup ?? true) && !hasAutopay()}>
               <button
                 type="button"

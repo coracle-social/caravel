@@ -1,5 +1,15 @@
-//! The billing ledger: line items, the invoices that claim them, and the payment
-//! attempts made against an invoice.
+//! The billing ledger. Priced activity, renewals and overage become line items,
+//! which are outstanding until an invoice claims them; together they are the
+//! tenant's draft. A tenant is billed only while no invoice of theirs is open and
+//! the draft comes to more than $1, so smaller balances and credits carry forward.
+//! The invoice claims exactly the items it summed, and its amount never changes;
+//! charges made while it is open wait on the draft.
+//!
+//! A payment ([`Bolt11`], [`Checkout`] or [`Intent`]) is started only against an
+//! open invoice, under its row lock, and an invoice has at most one payable of each
+//! kind. Collection pays open invoices oldest first, charging none past the first
+//! that stays unpaid; once none is left open, the draft is billed and collected in
+//! the same pass.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +25,9 @@ pub enum InvoiceMethod {
     Comp,
 }
 
-/// A tenant's bill for one period. It is open while `paid_at` and `voided_at` are
-/// both null, paid once `paid_at` is set, and void once `voided_at` is.
+/// A fixed set of line items billed together. `period_start` and `period_end` are
+/// the billing period it was billed in. It is open while `paid_at` and `voided_at`
+/// are both null, paid once `paid_at` is set, and void once `voided_at` is.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Invoice {
     pub id: String,
@@ -43,7 +54,8 @@ impl Invoice {
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct InvoiceItem {
     pub id: String,
-    /// `None` while outstanding; set once an invoice claims the item.
+    /// The invoice that billed the item, or `None` while it is on the draft or if it
+    /// was voided before being billed.
     pub invoice_id: Option<String>,
     /// The activity the item prices, or `None` for renewals and overage.
     pub activity_id: Option<String>,

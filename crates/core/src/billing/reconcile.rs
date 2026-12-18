@@ -13,6 +13,7 @@ use crate::usage;
 
 use super::churn::maybe_churn_tenant;
 use super::collect::{reconcile_payments, sync_stripe_customer};
+use super::invoices::bill_draft;
 use super::{Collection, reactivate_tenant};
 
 /// Sample usage, then reconcile and collect every tenant's subscription.
@@ -39,12 +40,12 @@ pub async fn reconcile_subscriptions(core: &Core) -> Result<()> {
 }
 
 /// Bring a tenant's billing up to date: re-activate them if they churned and came
-/// back, fold billable activity into line items, bill the closed period's overage,
-/// renew the current period, claim outstanding items onto an invoice, churn them
-/// if an invoice is past due, and otherwise collect their open invoices, oldest
-/// first, as far as `collection` goes. Only the oldest unpaid one is charged and
-/// reminded of; the rest are only settled, since the methods that couldn't pay it
-/// would only be asked again.
+/// back, then price their billable activity, the closed period's overage and the
+/// current period's renewal onto the draft. Churn them if an invoice is past due,
+/// and otherwise collect their open invoices, oldest first, as far as `collection`
+/// goes. Only the oldest unpaid one is charged and reminded of; the rest are only
+/// settled, since the methods that couldn't pay it would only be asked again. Once
+/// none is left open, the draft is billed and collected in the same pass.
 pub async fn reconcile_subscription(
     core: &Core,
     tenant: &Tenant,
@@ -83,27 +84,10 @@ pub async fn reconcile_subscription(
         reconcile_activity(core, &tenant, &activity).await?;
     }
 
-    // Admins' invoices are cut, so the ledger shows their usage, but issued paid.
-    let now = core.clock.now();
-    if let Some(period) = BillingPeriod::at(tenant.billing_anchor, now) {
+    if let Some(period) = BillingPeriod::at(tenant.billing_anchor, core.clock.now()) {
         // The closed period's overage lands on the same invoice as the renewal.
         reconcile_overage(core, &tenant, &period).await?;
         reconcile_renewal(core, &tenant, &period).await?;
-
-        let comped = core.config.is_admin(&tenant.pubkey);
-        core.db
-            .with_tx(async |conn| {
-                caravel_billing::tenants::queries::lock_tenant(conn, &tenant.pubkey).await?;
-                caravel_billing::tenants::commands::billing::insert_invoice_for_outstanding_items(
-                    conn,
-                    &tenant.pubkey,
-                    &period,
-                    comped,
-                    now,
-                )
-                .await
-            })
-            .await?;
     }
 
     let invoices = caravel_billing::tenants::queries::billing::list_open_invoices_for_tenant(
@@ -125,6 +109,12 @@ pub async fn reconcile_subscription(
         if !reconcile_payments(core, &tenant, invoice, collection).await? {
             collection = Collection::Settle;
         }
+    }
+
+    if let Some(invoice) = bill_draft(core, &tenant).await?
+        && invoice.is_open()
+    {
+        reconcile_payments(core, &tenant, &invoice, collection).await?;
     }
 
     Ok(())
@@ -428,8 +418,9 @@ pub(super) async fn reconcile_overage(
 }
 
 /// Bring a tenant's billing up to date at their or an admin's request, picking up a
-/// card they just saved and pricing the return it brings a churned tenant, and
-/// collect as far as `collection` goes.
+/// card they just saved and pricing the return it brings a churned tenant, then
+/// collect their open invoices and, once none is left open, bill and collect the
+/// draft, as far as `collection` goes.
 pub async fn reconcile_tenant(core: &Core, tenant: &Tenant, collection: Collection) -> Result<()> {
     sync_stripe_customer(core, tenant).await;
     let tenant =

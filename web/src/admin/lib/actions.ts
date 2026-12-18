@@ -13,7 +13,7 @@ export function confirmation(action: TenantAction, label: string, owed: number, 
         description: `${label} will be charged ${formatUsd(owed)} on ${count} open ${count === 1 ? "invoice" : "invoices"}, oldest first.`,
         details: [
           "Their billing is brought up to date first, and their saved card is synced with Stripe.",
-          "Each invoice is charged to their Lightning wallet if one is connected, otherwise their card.",
+          "Each invoice is charged to their Lightning wallet if one is connected, otherwise their card, stopping at the first that can't be paid.",
           "A failed charge is recorded on the tenant, as it would be by the hourly billing run.",
         ],
         confirmLabel: "Yes, charge now",

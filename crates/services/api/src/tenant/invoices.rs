@@ -1,6 +1,7 @@
 //! The invoices a tenant owes and the ways to pay one.
 
 use axum::extract::{Path, Query, State};
+use caravel_core::billing::Collection;
 use caravel_core::{Core, billing, hosting};
 use serde::Deserialize;
 
@@ -27,7 +28,22 @@ pub async fn reconcile_tenant(
 ) -> ApiResult {
     actor.require_pubkey_or_admin(&pubkey)?;
     let tenant = hosting::require_tenant(&core, &pubkey).await?;
-    billing::reconcile_tenant(&core, &tenant).await?;
+    billing::reconcile_tenant(&core, &tenant, Collection::Settle).await?;
+    ok(TenantView::from(
+        hosting::require_tenant(&core, &pubkey).await?,
+    ))
+}
+
+/// Bring the tenant's billing up to date and charge what they owe, oldest invoice
+/// first, without the reminder DM a failure would send.
+pub async fn collect_tenant(
+    State(core): State<Core>,
+    Authed(actor): Authed,
+    Path(pubkey): Path<String>,
+) -> ApiResult {
+    actor.require_pubkey_or_admin(&pubkey)?;
+    let tenant = hosting::require_tenant(&core, &pubkey).await?;
+    billing::reconcile_tenant(&core, &tenant, Collection::Charge).await?;
     ok(TenantView::from(
         hosting::require_tenant(&core, &pubkey).await?,
     ))
@@ -74,7 +90,7 @@ pub async fn list_invoice_items(
     ok(billing::list_invoice_items(&core, &id).await?)
 }
 
-/// Collect an open invoice now, without the reminder DM a failure would send.
+/// Settle an open invoice the tenant says they paid, without charging them.
 pub async fn reconcile_invoice(
     State(core): State<Core>,
     Authed(actor): Authed,
@@ -83,7 +99,7 @@ pub async fn reconcile_invoice(
     let invoice = billing::require_invoice(&core, &id).await?;
     actor.require_pubkey_or_admin(&invoice.tenant_pubkey)?;
     let tenant = hosting::require_tenant(&core, &invoice.tenant_pubkey).await?;
-    billing::collect_invoice(&core, &tenant, &invoice).await?;
+    billing::settle_invoice(&core, &tenant, &invoice).await?;
 
     ok(billing::require_invoice(&core, &id).await?)
 }

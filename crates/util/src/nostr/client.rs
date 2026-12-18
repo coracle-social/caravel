@@ -49,6 +49,14 @@ impl Client {
         }
     }
 
+    /// This client, talking as `secret`.
+    pub fn with_key(&self, secret: SecretKey) -> Self {
+        Self {
+            secret,
+            allow_private: self.allow_private,
+        }
+    }
+
     /// Publish an event to every relay, succeeding if any of them takes it.
     pub async fn publish(
         &self,

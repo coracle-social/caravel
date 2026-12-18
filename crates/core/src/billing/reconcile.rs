@@ -41,8 +41,10 @@ pub async fn reconcile_subscriptions(core: &Core) -> Result<()> {
 /// Bring a tenant's billing up to date: re-activate them if they churned and came
 /// back, fold billable activity into line items, bill the closed period's overage,
 /// renew the current period, claim outstanding items onto an invoice, churn them
-/// if an invoice is past due, and otherwise collect each open invoice as far as
-/// `collection` goes.
+/// if an invoice is past due, and otherwise collect their open invoices, oldest
+/// first, as far as `collection` goes. Only the oldest unpaid one is charged and
+/// reminded of; the rest are only settled, since the methods that couldn't pay it
+/// would only be asked again.
 pub async fn reconcile_subscription(
     core: &Core,
     tenant: &Tenant,
@@ -118,8 +120,11 @@ pub async fn reconcile_subscription(
         tenant.stripe_payment_method_id = sync_stripe_customer(core, &tenant).await;
     }
 
+    let mut collection = collection;
     for invoice in &invoices {
-        reconcile_payments(core, &tenant, invoice, collection).await?;
+        if !reconcile_payments(core, &tenant, invoice, collection).await? {
+            collection = Collection::Settle;
+        }
     }
 
     Ok(())
@@ -422,12 +427,12 @@ pub(super) async fn reconcile_overage(
         .await
 }
 
-/// Bring a tenant's billing up to date at their request without charging them,
-/// picking up a card they just saved and pricing the return it brings a churned
-/// tenant.
-pub async fn reconcile_tenant(core: &Core, tenant: &Tenant) -> Result<()> {
+/// Bring a tenant's billing up to date at their or an admin's request, picking up a
+/// card they just saved and pricing the return it brings a churned tenant, and
+/// collect as far as `collection` goes.
+pub async fn reconcile_tenant(core: &Core, tenant: &Tenant, collection: Collection) -> Result<()> {
     sync_stripe_customer(core, tenant).await;
     let tenant =
         caravel_billing::tenants::queries::require_tenant(core.db.pool(), &tenant.pubkey).await?;
-    reconcile_subscription(core, &tenant, Collection::Settle).await
+    reconcile_subscription(core, &tenant, collection).await
 }

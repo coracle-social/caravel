@@ -54,6 +54,20 @@ struct ResponseError {
 
 impl Wallet {
     pub fn from_url(url: &str) -> Result<Self> {
+        Self::at(url, Client::new)
+    }
+
+    /// A wallet whose relays may be on local addresses, for tests' wallets on loopback.
+    pub fn allowing_private(url: &str) -> Result<Self> {
+        Self::at(url, Client::allowing_private)
+    }
+
+    /// Another wallet, at `url`, whose relays are reached as this one's are.
+    pub fn connect(&self, url: &str) -> Result<Self> {
+        Self::at(url, |secret| self.client.with_key(secret))
+    }
+
+    fn at(url: &str, client: impl FnOnce(SecretKey) -> Client) -> Result<Self> {
         let parsed = url::Url::parse(url)?;
         if parsed.scheme() != "nostr+walletconnect" {
             bail!("not a nostr+walletconnect url");
@@ -77,7 +91,7 @@ impl Wallet {
         Ok(Self {
             wallet,
             relays,
-            client: Client::new(secret.clone()),
+            client: client(secret.clone()),
             secret,
         })
     }
@@ -185,6 +199,209 @@ fn nip04_decrypt(secret: &SecretKey, peer: &PublicKey, payload: &str) -> Result<
         .decrypt_padded_vec_mut::<Pkcs7>(&ciphertext)
         .map_err(|_| anyhow!("the payload doesn't decrypt"))?;
     Ok(String::from_utf8(plaintext)?)
+}
+
+/// A Lightning network for tests: wallets reached through one relay on loopback,
+/// which answers their requests itself. An invoice is paid when a wallet pays it,
+/// unless that wallet only says it did.
+#[cfg(feature = "testing")]
+pub mod testing {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use coracle_lib::events::EventContent;
+    use coracle_lib::keys::{PublicKey, SecretKey};
+    use coracle_lib::tags::Tags;
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio::net::TcpStream;
+    use tokio_tungstenite::tungstenite::Message;
+
+    use super::{REQUEST, RESPONSE, nip04_decrypt, nip04_encrypt};
+
+    /// How a wallet answers being asked to pay an invoice.
+    #[derive(Clone, Copy)]
+    pub enum Payer {
+        /// Pays it, if it is unpaid.
+        Honest,
+        /// Says it paid, and doesn't.
+        Liar,
+        /// Fails, as a wallet behind a relay that refuses it does.
+        Broken,
+    }
+
+    #[derive(Default)]
+    struct Network {
+        wallets: HashMap<PublicKey, (SecretKey, Payer)>,
+        /// Whether each invoice made on the network is paid.
+        invoices: HashMap<String, bool>,
+        /// The method of every request any wallet was sent.
+        requests: Vec<String>,
+    }
+
+    #[derive(Clone)]
+    pub struct FakeLightning {
+        relay: String,
+        network: Arc<Mutex<Network>>,
+    }
+
+    impl FakeLightning {
+        pub async fn start() -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let relay = format!("ws://{}", listener.local_addr().unwrap());
+            let network: Arc<Mutex<Network>> = Arc::default();
+            let shared = network.clone();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    tokio::spawn(serve(stream, shared.clone()));
+                }
+            });
+            Self { relay, network }
+        }
+
+        /// The connection url of a new wallet that pays as `payer` does.
+        pub fn wallet(&self, payer: Payer) -> String {
+            let wallet = SecretKey::generate();
+            let url = format!(
+                "nostr+walletconnect://{}?relay={}&secret={}",
+                wallet.public_key().to_hex(),
+                self.relay,
+                SecretKey::generate().to_hex()
+            );
+            self.network
+                .lock()
+                .unwrap()
+                .wallets
+                .insert(wallet.public_key(), (wallet, payer));
+            url
+        }
+
+        /// A new unpaid invoice, as a wallet on the network makes one.
+        pub fn invoice(&self) -> String {
+            let mut network = self.network.lock().unwrap();
+            let invoice = format!("lnbcfake{}", network.invoices.len());
+            network.invoices.insert(invoice.clone(), false);
+            invoice
+        }
+
+        pub fn is_paid(&self, invoice: &str) -> bool {
+            self.network.lock().unwrap().invoices[invoice]
+        }
+
+        /// How many requests to run `method` the network's wallets were sent.
+        pub fn requests(&self, method: &str) -> usize {
+            let network = self.network.lock().unwrap();
+            network
+                .requests
+                .iter()
+                .filter(|sent| *sent == method)
+                .count()
+        }
+    }
+
+    /// Act as the relay on one connection: every request is answered on the
+    /// connection's subscription.
+    async fn serve(stream: TcpStream, network: Arc<Mutex<Network>>) {
+        let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+            return;
+        };
+        let mut subscription = Value::Null;
+        while let Some(Ok(Message::Text(text))) = socket.next().await {
+            let Ok(message) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let mut replies = Vec::new();
+            match message[0].as_str() {
+                Some("REQ") => {
+                    subscription = message[1].clone();
+                    replies.push(json!(["EOSE", subscription]));
+                }
+                Some("EVENT") => {
+                    let request = &message[1];
+                    replies.push(json!(["OK", request["id"], true, ""]));
+                    if let Some(response) = respond(&network, request) {
+                        replies.push(json!(["EVENT", subscription, response]));
+                    }
+                }
+                _ => {}
+            }
+            for reply in replies {
+                if socket
+                    .send(Message::Text(reply.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The response of the wallet a request names, as that wallet signs it.
+    fn respond(network: &Mutex<Network>, request: &Value) -> Option<coracle_lib::events::Event> {
+        if request["kind"] != REQUEST {
+            return None;
+        }
+        let wallet = request["tags"]
+            .as_array()?
+            .iter()
+            .find(|tag| tag[0] == "p")
+            .and_then(|tag| PublicKey::from_hex(tag[1].as_str()?).ok())?;
+        let client = PublicKey::from_hex(request["pubkey"].as_str()?).ok()?;
+
+        let mut network = network.lock().unwrap();
+        let (secret, payer) = network.wallets.get(&wallet)?.clone();
+        let call: Value = serde_json::from_str(
+            &nip04_decrypt(&secret, &client, request["content"].as_str()?).ok()?,
+        )
+        .ok()?;
+        let method = call["method"].as_str()?.to_string();
+        let invoice = call["params"]["invoice"].as_str().unwrap_or_default();
+        network.requests.push(method.clone());
+
+        let failure = |code: &str, message: &str| json!({ "result_type": method, "error": { "code": code, "message": message } });
+        let preimage = json!({ "result_type": method, "result": { "preimage": "00".repeat(32) } });
+        let response = match method.as_str() {
+            "make_invoice" => {
+                let made = format!("lnbcfake{}", network.invoices.len());
+                network.invoices.insert(made.clone(), false);
+                json!({ "result_type": method, "result": { "invoice": made } })
+            }
+            "lookup_invoice" => match network.invoices.get(invoice) {
+                Some(&paid) => json!({
+                    "result_type": method,
+                    "result": { "invoice": invoice, "state": if paid { "settled" } else { "pending" } },
+                }),
+                None => failure("NOT_FOUND", "no such invoice"),
+            },
+            "pay_invoice" => match payer {
+                Payer::Honest => match network.invoices.get_mut(invoice) {
+                    Some(paid) if !*paid => {
+                        *paid = true;
+                        preimage
+                    }
+                    _ => failure("PAYMENT_FAILED", "the invoice can't be paid"),
+                },
+                Payer::Liar => preimage,
+                Payer::Broken => failure("INTERNAL", "the wallet is broken"),
+            },
+            _ => failure("NOT_IMPLEMENTED", "unknown method"),
+        };
+
+        let hashed = EventContent::new()
+            .with_content(nip04_encrypt(&secret, &client, &response.to_string()))
+            .with_tags(
+                Tags::new()
+                    .add("e", [request["id"].as_str()?])
+                    .add("p", [client.to_hex().as_str()]),
+            )
+            .with_kind(RESPONSE)
+            .with_created_at(request["created_at"].as_i64()?)
+            .with_pubkey(secret.public_key())
+            .with_id();
+        let sig = secret.sign(&hashed.id.to_bytes());
+        Some(hashed.with_sig(sig))
+    }
 }
 
 #[cfg(test)]

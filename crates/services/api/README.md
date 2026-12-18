@@ -45,6 +45,7 @@ Tenants:
 - `GET /tenants/{pubkey}/invoices/draft` — an unsaved invoice for what is owed so far this period, or null
 - `GET /tenants/{pubkey}/invoices/draft/items`
 - `POST /tenants/{pubkey}/reconcile` — bring billing up to date without charging
+- `POST /tenants/{pubkey}/collect` — bring billing up to date and charge what's owed, oldest invoice first, stopping at the first that can't be paid
 - `GET /tenants/{pubkey}/stripe/session?return_url=` — a Stripe billing portal url (the tenant only)
 - `GET /tenants/{pubkey}/payouts` — `{account_id, ready, reason, fee_percent}`: whether the tenant's members can pay them, Stripe's code for what it still needs (`reason`, such as `requirements.past_due`), and the platform's cut
 - `POST /tenants/{pubkey}/payouts/onboard` — `{return_url?}`: a Stripe onboarding url, creating the tenant's payout account the first time (the tenant only)
@@ -64,7 +65,7 @@ Tenants:
 - `GET /relays/{id}/export` — the relay's events as JSONL
 - `POST /relays/{id}/import` — a JSONL body of events, returning `{imported, invalid, skipped, rooms_rebuilt, problems}`; a body over 1 GiB is 413 `import-too-large`
 - `GET /invoices/{id}`, `GET /invoices/{id}/items`
-- `POST /invoices/{id}/reconcile` — collect an open invoice now
+- `POST /invoices/{id}/reconcile` — settle an open invoice the tenant says they paid, without charging them
 - `POST /invoices/{id}/bolt11` — a payable Lightning invoice
 - `POST /invoices/{id}/checkout?return_url=` — a Stripe Checkout url
 

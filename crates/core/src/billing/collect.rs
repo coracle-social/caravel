@@ -3,9 +3,9 @@
 
 use caravel_billing::tenants::Tenant;
 use caravel_billing::tenants::{Bolt11, Checkout, Invoice, InvoiceMethod};
+use caravel_util::bitcoin;
 use caravel_util::error::{Error, Result};
 use caravel_util::stripe::Charge;
-use caravel_util::{bitcoin, wallet::Wallet};
 
 use crate::Core;
 
@@ -21,17 +21,18 @@ const MANUAL_PAYMENT_DM: &str = "Payment is due for your relay subscription. Ope
 
 // --- Payments ---
 
-/// Collect an invoice as far as `collection` goes. Payments that may already be in
-/// flight, a Lightning invoice or a Checkout session the tenant paid, are settled
-/// first, so a fresh charge is never made on top of one; when one's state can't be
-/// read, the pass stops rather than charge on a guess. A failed charge's error is
-/// stored on the tenant but never stops the cascade.
+/// Collect an invoice as far as `collection` goes, saying whether it is paid.
+/// Payments that may already be in flight, a Lightning invoice or a Checkout
+/// session the tenant paid, are settled first, so a fresh charge is never made on
+/// top of one; when one's state can't be read, the pass stops rather than charge on
+/// a guess. A failed charge's error is stored on the tenant but never stops the
+/// cascade.
 pub(super) async fn reconcile_payments(
     core: &Core,
     tenant: &Tenant,
     invoice: &Invoice,
     collection: Collection,
-) -> Result<()> {
+) -> Result<bool> {
     let now = core.clock.now();
 
     if let Some(bolt11) = caravel_billing::tenants::queries::billing::get_bolt11_for_invoice(
@@ -57,7 +58,7 @@ pub(super) async fn reconcile_payments(
                 .await
             })
             .await?;
-        return cleanup_pending_payments(core, invoice).await;
+        return cleanup_pending_payments(core, invoice).await.map(|()| true);
     }
 
     if let Some(checkout) = caravel_billing::tenants::queries::billing::get_checkout_for_invoice(
@@ -91,17 +92,17 @@ pub(super) async fn reconcile_payments(
                 .await
             })
             .await?;
-        return cleanup_pending_payments(core, invoice).await;
+        return cleanup_pending_payments(core, invoice).await.map(|()| true);
     }
 
     if collection == Collection::Settle {
-        return Ok(());
+        return Ok(false);
     }
 
     if let Some(nwc_url) = &tenant.nwc_url
         && pay_with_nwc(core, tenant, nwc_url, invoice).await?
     {
-        return cleanup_pending_payments(core, invoice).await;
+        return cleanup_pending_payments(core, invoice).await.map(|()| true);
     }
 
     if let Some(payment_method_id) = &tenant.stripe_payment_method_id
@@ -109,7 +110,7 @@ pub(super) async fn reconcile_payments(
             .await
             .is_ok()
     {
-        return cleanup_pending_payments(core, invoice).await;
+        return cleanup_pending_payments(core, invoice).await.map(|()| true);
     }
 
     if collection == Collection::ChargeAndRemind
@@ -118,7 +119,7 @@ pub(super) async fn reconcile_payments(
         tracing::error!(tenant = %tenant.pubkey, error = %error, "failed to send manual payment DM");
     }
 
-    Ok(())
+    Ok(false)
 }
 
 /// Pay an invoice from the tenant's wallet, whose url is stored encrypted, saying
@@ -137,7 +138,7 @@ pub(super) async fn pay_with_nwc(
         .config
         .platform_key
         .decrypt(encrypted_nwc_url)
-        .and_then(|nwc_url| Wallet::from_url(&nwc_url))
+        .and_then(|nwc_url| core.wallet.connect(&nwc_url))
     {
         Ok(wallet) => wallet,
         Err(error) => {
@@ -466,14 +467,15 @@ pub async fn ensure_checkout_for_invoice(
     .await
 }
 
-/// Collect an invoice at the tenant's request if it is still open: make it payable
-/// by Lightning, then settle or charge it, without a reminder.
-pub async fn collect_invoice(core: &Core, tenant: &Tenant, invoice: &Invoice) -> Result<()> {
+/// Settle an open invoice the tenant says they paid, by Lightning or on a Checkout
+/// page, without charging them.
+pub async fn settle_invoice(core: &Core, tenant: &Tenant, invoice: &Invoice) -> Result<()> {
     if !invoice.is_open() {
         return Ok(());
     }
-    ensure_bolt11_for_invoice(core, invoice).await?;
-    reconcile_payments(core, tenant, invoice, Collection::Charge).await
+    reconcile_payments(core, tenant, invoice, Collection::Settle)
+        .await
+        .map(drop)
 }
 
 /// A Stripe billing portal where the tenant manages their saved cards.

@@ -489,6 +489,11 @@ export function reconcileTenant(pubkey: string) {
   return callApi<Tenant>("POST", `/tenants/${pubkey}/reconcile`)
 }
 
+// Bring a tenant's billing up to date and charge what they owe, oldest invoice first, returning the tenant.
+export function collectTenant(pubkey: string) {
+  return callApi<Tenant>("POST", `/tenants/${pubkey}/collect`)
+}
+
 // What's owed so far this period, as an unsaved invoice with the id "draft", or null.
 export function getDraftInvoice(pubkey: string) {
   return callApi<Invoice | null>("GET", `/tenants/${pubkey}/invoices/draft`)
@@ -681,7 +686,7 @@ export function createInvoiceCheckout(invoiceId: string, returnUrl: string) {
   return callApi<RedirectUrl>("POST", `/invoices/${invoiceId}/checkout${query}`)
 }
 
-// Collect an open invoice now, returning it.
+// Settle an open invoice the tenant says they paid, without charging them, returning it.
 export function reconcileInvoice(invoiceId: string) {
   return callApi<Invoice>("POST", `/invoices/${invoiceId}/reconcile`)
 }

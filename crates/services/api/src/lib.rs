@@ -69,6 +69,7 @@ pub fn routes() -> Vec<(&'static str, MethodRouter<Core>)> {
             "/tenants/{pubkey}/reconcile",
             post(tenant::reconcile_tenant),
         ),
+        ("/tenants/{pubkey}/collect", post(tenant::collect_tenant)),
         (
             "/tenants/{pubkey}/stripe/session",
             get(tenant::create_stripe_session),

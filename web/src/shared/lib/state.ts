@@ -6,9 +6,8 @@ import { createEventLoaderForStore } from "applesauce-loaders/loaders"
 import { RelayPool } from "applesauce-relay"
 import { NostrConnectSigner } from "applesauce-signers"
 import { account, setAccount } from "@/shared/lib/account"
-import { createTenant, getDraftInvoice, getIdentity, getTenant, listPayableInvoices, listPlans, listTenantInvoices, listTenantRelays, reconcileInvoice, reconcileTenant, type Plan } from "@/shared/lib/api"
+import { collectTenant, createTenant, getDraftInvoice, getIdentity, getTenant, listPlans, listTenantInvoices, listTenantRelays, reconcileTenant, type Plan } from "@/shared/lib/api"
 import { formatError } from "@/shared/lib/format"
-import { autopayConfigured } from "@/shared/lib/paymentMethod"
 import { TENANT_URL } from "@/shared/lib/config"
 
 export const eventStore = new EventStore()
@@ -77,13 +76,7 @@ export function autopayBilling(pubkey: string): Promise<void> {
     try {
       if (billingPubkey() !== pubkey) await ensureSessionTenant()
 
-      const tenant = await reconcileTenant(pubkey)
-
-      if (autopayConfigured(tenant) && !billingFlowActive()) {
-        for (const invoice of listPayableInvoices(await listTenantInvoices(pubkey))) {
-          await reconcileInvoice(invoice.id)
-        }
-      }
+      await (billingFlowActive() ? reconcileTenant(pubkey) : collectTenant(pubkey))
     } catch (e) {
       console.error("Autopay billing failed", e)
       setToastMessage(formatError(e, "Failed to update billing"))

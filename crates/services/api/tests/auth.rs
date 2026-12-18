@@ -194,6 +194,7 @@ async fn every_route_has_an_auth_class() {
             format!("/tenants/{tenant_pubkey}/invoices/draft/items"),
         ),
         ("POST", format!("/tenants/{tenant_pubkey}/reconcile")),
+        ("POST", format!("/tenants/{tenant_pubkey}/collect")),
         ("GET", format!("/tenants/{tenant_pubkey}/stripe/session")),
         ("GET", format!("/tenants/{tenant_pubkey}/payouts")),
         ("POST", format!("/tenants/{tenant_pubkey}/payouts/onboard")),

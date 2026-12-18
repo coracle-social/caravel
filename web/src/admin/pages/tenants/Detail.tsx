@@ -9,6 +9,7 @@ import ResourceState from "@/shared/components/ResourceState"
 import StatusBadge from "@/shared/components/StatusBadge"
 import {
   banTenant,
+  collectTenant,
   deleteTenant,
   getTenant,
   listPayableInvoices,
@@ -16,8 +17,6 @@ import {
   listRelayEvents,
   listTenantInvoices,
   listTenantRelays,
-  reconcileInvoice,
-  reconcileTenant,
   relayName,
   revokeSessions,
   tenantStatus,
@@ -92,16 +91,11 @@ export default function Detail() {
   const [pending, setPending] = createSignal<TenantAction>()
   const [busy, setBusy] = createSignal(false)
 
-  // A charge that fails leaves the invoice open and its reason on the tenant, for the banner.
+  // A charge that fails leaves its invoice open and its reason on the tenant, for the banner.
   async function charge() {
-    await reconcileTenant(pubkey())
-    const open = listPayableInvoices(await listTenantInvoices(pubkey()))
-    let unpaid = 0
-    for (const invoice of open) {
-      const charged = await reconcileInvoice(invoice.id)
-      if (charged.paid_at == null) unpaid += 1
-    }
-    if (unpaid) setToastMessage(`Couldn't charge ${unpaid} of ${open.length} ${open.length === 1 ? "invoice" : "invoices"}`)
+    await collectTenant(pubkey())
+    const open = listPayableInvoices(await listTenantInvoices(pubkey())).length
+    if (open) setToastMessage(`Couldn't charge: ${open} ${open === 1 ? "invoice is" : "invoices are"} still open`)
     else setToastMessage("Charged", "success")
   }
 

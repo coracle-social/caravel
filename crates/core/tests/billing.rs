@@ -13,8 +13,10 @@ use caravel_billing::relays::RelayStatus;
 use caravel_billing::relays::{PLAN_BASIC, PLAN_GROWTH};
 use caravel_billing::tenants::InvoiceMethod;
 use caravel_core::billing::Collection;
-use caravel_core::{billing, hosting, testing};
+use caravel_core::{Core, billing, hosting, testing};
 use caravel_util::error::Error;
+use caravel_util::wallet::Wallet;
+use caravel_util::wallet::testing::{FakeLightning, Payer};
 use common::stripe::FakeStripe;
 use common::*;
 
@@ -543,7 +545,12 @@ async fn a_churned_tenant_who_saves_a_card_is_back() -> Result<()> {
     }
 
     travel(&core, day(2026, 1, 20));
-    billing::reconcile_tenant(&core, &get_tenant(&core, &by_hand).await?).await?;
+    billing::reconcile_tenant(
+        &core,
+        &get_tenant(&core, &by_hand).await?,
+        Collection::Settle,
+    )
+    .await?;
     let pass = get_tenant(&core, &hourly).await?;
     billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
     reconcile(&core, &hourly).await?;
@@ -750,4 +757,115 @@ async fn a_declined_card_is_charged_afresh_on_the_next_pass() -> Result<()> {
     assert_eq!(get_tenant(&core, &tenant).await?.stripe_error, None);
 
     Ok(())
+}
+
+// The platform's wallet, which issued the Lightning invoice, says whether it was
+// paid: a tenant's wallet saying so isn't enough.
+#[tokio::test]
+async fn a_tenant_wallet_pays_only_when_the_platform_wallet_is_paid() -> Result<()> {
+    let (core, lightning) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let (honest, liar) = (create_tenant(&core).await?, create_tenant(&core).await?);
+    for (tenant, payer) in [(&honest, Payer::Honest), (&liar, Payer::Liar)] {
+        hosting::set_tenant_nwc_url(&core, tenant, &lightning.wallet(payer)).await?;
+        create_relay(&core, tenant, PLAN_BASIC).await?;
+        reconcile(&core, tenant).await?;
+    }
+    let paid = make_payable(&core, &lightning, &honest).await?;
+    let unpaid = make_payable(&core, &lightning, &liar).await?;
+
+    for tenant in [&honest, &liar] {
+        let pass = get_tenant(&core, tenant).await?;
+        billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+    }
+
+    assert!(lightning.is_paid(&paid[0]));
+    assert_eq!(
+        invoices(&core, &honest).await?[0].method,
+        Some(InvoiceMethod::Nwc)
+    );
+    assert!(!lightning.is_paid(&unpaid[0]));
+    assert!(invoices(&core, &liar).await?[0].paid_at.is_none());
+    assert_eq!(
+        get_tenant(&core, &liar).await?.nwc_error.as_deref(),
+        Some("it said it paid, but no payment arrived")
+    );
+
+    Ok(())
+}
+
+// A wallet that can't pay the oldest invoice isn't asked to pay the newer ones, so
+// a pass sends it one request however many are open.
+#[tokio::test]
+async fn a_failing_wallet_is_asked_once_a_pass() -> Result<()> {
+    let (core, lightning) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    hosting::set_tenant_nwc_url(&core, &tenant, &lightning.wallet(Payer::Broken)).await?;
+    for hour in 0..3 {
+        travel(&core, day(2026, 1, 7) + hour * 3600);
+        create_relay(&core, &tenant, PLAN_BASIC).await?;
+        reconcile(&core, &tenant).await?;
+    }
+    make_payable(&core, &lightning, &tenant).await?;
+    assert_eq!(invoices(&core, &tenant).await?.len(), 3);
+
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+
+    assert_eq!(lightning.requests("pay_invoice"), 1);
+    for invoice in invoices(&core, &tenant).await? {
+        assert!(invoice.paid_at.is_none());
+    }
+    assert_eq!(
+        get_tenant(&core, &tenant).await?.nwc_error.as_deref(),
+        Some("INTERNAL: the wallet is broken")
+    );
+
+    Ok(())
+}
+
+/// A core whose platform wallet is on a fake Lightning network, with a fake
+/// Stripe, so collecting reaches neither.
+async fn core_on_lightning() -> (Core, FakeLightning) {
+    let lightning = FakeLightning::start().await;
+    let stripe = FakeStripe::start().await;
+    let mut core = core().await;
+    core.stripe = stripe.stripe();
+    core.wallet = Wallet::allowing_private(&lightning.wallet(Payer::Honest))
+        .expect("a fake wallet's url parses");
+    (core, lightning)
+}
+
+/// Give each of the tenant's open invoices a Lightning invoice on `lightning`, as
+/// the platform's wallet makes one, sparing the live price lookup that pricing a
+/// new one needs.
+async fn make_payable(
+    core: &Core,
+    lightning: &FakeLightning,
+    tenant_pubkey: &str,
+) -> Result<Vec<String>> {
+    let now = core.clock.now();
+    let mut made = Vec::new();
+    for invoice in caravel_billing::tenants::queries::billing::list_open_invoices_for_tenant(
+        core.db.pool(),
+        tenant_pubkey,
+    )
+    .await?
+    {
+        let lnbc = lightning.invoice();
+        caravel_billing::tenants::commands::billing::insert_bolt11(
+            core.db.pool(),
+            &invoice.id,
+            &lnbc,
+            1000,
+            now + 3600,
+            now,
+        )
+        .await?;
+        made.push(lnbc);
+    }
+    Ok(made)
 }

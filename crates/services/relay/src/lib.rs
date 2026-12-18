@@ -131,7 +131,9 @@ struct Inner {
     instances: RwLock<HashMap<String, Arc<RelayInstance>>>,
     /// The relay each host belongs to, by id.
     hosts: RwLock<HashMap<String, String>>,
-    router: OnceLock<Router>,
+    /// The protocol routes, without the `Relays` they're served with, which would
+    /// hold this and keep it alive forever.
+    router: OnceLock<Router<Relays>>,
     /// The bus as of before the first load, until `watch` takes it.
     changes: Mutex<Option<broadcast::Receiver<Change>>>,
 }
@@ -256,11 +258,15 @@ impl Relays {
                 .route("/.well-known/nip29/livekit/webhook", post(livekit::webhook))
                 .fallback(|| async { StatusCode::NOT_FOUND })
                 .layer(cors())
-                .with_state(self.clone())
         });
 
         request.extensions_mut().insert(route);
-        match router.clone().oneshot(request).await {
+        match router
+            .clone()
+            .with_state(self.clone())
+            .oneshot(request)
+            .await
+        {
             Ok(response) => response,
             Err(infallible) => match infallible {},
         }

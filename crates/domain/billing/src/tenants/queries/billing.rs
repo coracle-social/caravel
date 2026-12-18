@@ -1,6 +1,6 @@
 //! Reading the billing ledger.
 
-use sqlx::{PgExecutor, Postgres, QueryBuilder};
+use sqlx::{PgConnection, PgExecutor, Postgres, QueryBuilder};
 
 use crate::tenants::{Bolt11, Checkout, Invoice, InvoiceItem};
 use caravel_util::error::{Error, Result};
@@ -12,6 +12,19 @@ pub async fn get_invoice(db: impl PgExecutor<'_>, id: &str) -> Result<Option<Inv
             .fetch_optional(db)
             .await?,
     )
+}
+
+/// Read an invoice and lock its row until the transaction ends, if it is still
+/// open, so a payment is started only on an open invoice and one at a time.
+pub async fn lock_open_invoice(conn: &mut PgConnection, id: &str) -> Result<Option<Invoice>> {
+    Ok(sqlx::query_as::<_, Invoice>(
+        "SELECT * FROM invoice
+         WHERE id = $1 AND paid_at IS NULL AND voided_at IS NULL
+         FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?)
 }
 
 /// An invoice that must exist.
@@ -111,6 +124,24 @@ pub async fn get_bolt11_for_invoice(
     .await?)
 }
 
+/// An invoice's Lightning invoice that can still be paid, unsettled and unexpired
+/// at `now`, which a new one must not be saved beside.
+pub async fn get_payable_bolt11_for_invoice(
+    db: impl PgExecutor<'_>,
+    invoice_id: &str,
+    now: i64,
+) -> Result<Option<Bolt11>> {
+    Ok(sqlx::query_as::<_, Bolt11>(
+        "SELECT * FROM bolt11
+         WHERE invoice_id = $1 AND settled_at IS NULL AND expires_at > $2
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(invoice_id)
+    .bind(now)
+    .fetch_optional(db)
+    .await?)
+}
+
 /// An invoice's latest Checkout session, settled or not, so a session can still be
 /// expired on Stripe after it was settled here.
 pub async fn get_checkout_for_invoice(
@@ -121,6 +152,24 @@ pub async fn get_checkout_for_invoice(
         "SELECT * FROM checkout WHERE invoice_id = $1 ORDER BY created_at DESC LIMIT 1",
     )
     .bind(invoice_id)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// An invoice's Checkout session that can still be paid, unsettled and unexpired
+/// at `now`, which a new one must not be saved beside.
+pub async fn get_payable_checkout_for_invoice(
+    db: impl PgExecutor<'_>,
+    invoice_id: &str,
+    now: i64,
+) -> Result<Option<Checkout>> {
+    Ok(sqlx::query_as::<_, Checkout>(
+        "SELECT * FROM checkout
+         WHERE invoice_id = $1 AND settled_at IS NULL AND expires_at > $2
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(invoice_id)
+    .bind(now)
     .fetch_optional(db)
     .await?)
 }

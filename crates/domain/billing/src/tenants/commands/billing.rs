@@ -209,6 +209,7 @@ pub async fn mark_checkout_settled(
 
 /// The invoice's unsettled intent, or a new one charging `payment_method_id`. An
 /// existing intent keeps its payment method, so a retry re-confirms the same charge.
+/// Run it holding the lock `lock_open_invoice` takes, so a paid invoice gets none.
 pub async fn ensure_pending_intent(
     db: impl PgExecutor<'_>,
     invoice_id: &str,

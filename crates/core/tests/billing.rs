@@ -725,6 +725,131 @@ async fn a_lightning_invoice_that_may_have_been_paid_isnt_replaced() -> Result<(
     Ok(())
 }
 
+// A caller holding an invoice it read open, as the payment dialog does, gets no
+// Lightning invoice once another method paid it, so the tenant can't pay twice.
+#[tokio::test]
+async fn a_lightning_invoice_isnt_made_for_an_invoice_paid_meanwhile() -> Result<()> {
+    let (core, lightning) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+    let open = invoices(&core, &tenant).await?[0].clone();
+
+    caravel_billing::tenants::commands::billing::mark_invoice_paid(
+        core.db.pool(),
+        &open.id,
+        InvoiceMethod::Stripe,
+        core.clock.now(),
+    )
+    .await?;
+    let error = billing::ensure_bolt11_for_invoice(&core, &open)
+        .await
+        .expect_err("a paid invoice gets no new Lightning invoice");
+    assert!(
+        matches!(
+            error,
+            Error::Conflict {
+                code: "invoice-not-open",
+                ..
+            }
+        ),
+        "{error}"
+    );
+
+    // The one minted on the stale read is never saved, so no one can pay it.
+    assert_eq!(lightning.requests("make_invoice"), 1);
+    let saved = caravel_billing::tenants::queries::billing::get_bolt11_for_invoice(
+        core.db.pool(),
+        &open.id,
+    )
+    .await?;
+    assert!(saved.is_none());
+
+    Ok(())
+}
+
+// The payment dialog and a billing pass can ask for a Lightning invoice at once, and
+// only the latest one saved is ever looked up again, so both get the same one.
+#[tokio::test]
+async fn lightning_invoices_made_at_once_are_one() -> Result<()> {
+    let (core, lightning) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+    let open = invoices(&core, &tenant).await?[0].clone();
+
+    let (first, second) = futures_util::future::try_join(
+        billing::ensure_bolt11_for_invoice(&core, &open),
+        billing::ensure_bolt11_for_invoice(&core, &open),
+    )
+    .await?;
+    assert_eq!(lightning.requests("make_invoice"), 2);
+    assert_eq!(first.id, second.id);
+    let saved = caravel_billing::tenants::queries::billing::get_bolt11_for_invoice(
+        core.db.pool(),
+        &open.id,
+    )
+    .await?;
+    assert_eq!(saved.map(|bolt11| bolt11.id), Some(first.id));
+
+    Ok(())
+}
+
+// A Checkout page opened on an invoice paid meanwhile is expired on Stripe before
+// anyone sees it, so the tenant can't pay twice.
+#[tokio::test]
+async fn a_checkout_isnt_opened_for_an_invoice_paid_meanwhile() -> Result<()> {
+    let stripe = FakeStripe::start().await;
+    let mut core = core().await;
+    core.stripe = stripe.stripe();
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+    let open = invoices(&core, &tenant).await?[0].clone();
+
+    caravel_billing::tenants::commands::billing::mark_invoice_paid(
+        core.db.pool(),
+        &open.id,
+        InvoiceMethod::Oob,
+        core.clock.now(),
+    )
+    .await?;
+    let error = billing::ensure_checkout_for_invoice(
+        &core,
+        &get_tenant(&core, &tenant).await?,
+        &open,
+        "http://app.relay.test/account",
+    )
+    .await
+    .expect_err("a paid invoice gets no new Checkout session");
+    assert!(
+        matches!(
+            error,
+            Error::Conflict {
+                code: "invoice-not-open",
+                ..
+            }
+        ),
+        "{error}"
+    );
+
+    assert_eq!(stripe.last_session().status, "expired");
+    let saved = caravel_billing::tenants::queries::billing::get_checkout_for_invoice(
+        core.db.pool(),
+        &open.id,
+    )
+    .await?;
+    assert!(saved.is_none());
+
+    Ok(())
+}
+
 // Stripe replays the first answer given for an idempotency key, declines included,
 // so each charge after a decline is a new attempt.
 #[tokio::test]
@@ -756,6 +881,40 @@ async fn a_declined_card_is_charged_afresh_on_the_next_pass() -> Result<()> {
         Some(InvoiceMethod::Stripe)
     );
     assert_eq!(get_tenant(&core, &tenant).await?.stripe_error, None);
+
+    Ok(())
+}
+
+// A pass reads the open invoices before asking Stripe for the tenant's card, so a
+// slow answer can leave it holding an invoice another pass charged meanwhile.
+#[tokio::test]
+async fn a_pass_holding_an_invoice_charged_meanwhile_doesnt_charge_it_again() -> Result<()> {
+    let stripe = FakeStripe::start().await;
+    let mut core = core().await;
+    core.stripe = stripe.stripe();
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+    let pass = get_tenant(&core, &tenant).await?;
+    stripe.save_card(&pass.stripe_customer_id, "pm_1");
+
+    let (arrived, release) = stripe.hold_next_card_listing();
+    let stale = billing::reconcile_subscription(&core, &pass, Collection::Charge);
+    let fresh = async {
+        arrived.await.expect("the stale pass asks for the card");
+        let fresh = billing::reconcile_subscription(&core, &pass, Collection::Charge).await;
+        release.send(()).expect("the stale pass awaits the card");
+        fresh
+    };
+    futures_util::future::try_join(stale, fresh).await?;
+
+    assert_eq!(stripe.charges(), 1);
+    assert_eq!(
+        invoices(&core, &tenant).await?[0].method,
+        Some(InvoiceMethod::Stripe)
+    );
 
     Ok(())
 }

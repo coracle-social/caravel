@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use caravel_util::stripe::Stripe;
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 #[derive(Clone, Debug)]
 pub struct CheckoutSession {
@@ -47,6 +48,9 @@ pub struct StripeState {
     cards: HashMap<String, String>,
     /// Subscriptions whose latest invoice hasn't been collected.
     unpaid_invoices: HashSet<String>,
+    /// The next listing of saved cards to hold: told when it arrives, then held
+    /// until released.
+    held_card_listing: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
 impl StripeState {
@@ -215,6 +219,20 @@ impl FakeStripe {
         self.state().decline_charges = decline;
     }
 
+    /// How many card charges were asked for, counting each replay of one as that one.
+    pub fn charges(&self) -> usize {
+        self.state().charges.len()
+    }
+
+    /// Hold the next listing of saved cards, as a slow answer from Stripe would,
+    /// returning a signal it arrived and the sender that releases it.
+    pub fn hold_next_card_listing(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (arrived, on_arrival) = oneshot::channel();
+        let (release, on_release) = oneshot::channel();
+        self.state().held_card_listing = Some((arrived, on_release));
+        (on_arrival, release)
+    }
+
     /// Save a card for a customer, as the billing portal would.
     pub fn save_card(&self, customer_id: &str, payment_method_id: &str) {
         self.state()
@@ -287,6 +305,11 @@ async fn list_payment_methods(
     State(state): State<Shared>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
+    let held = state.lock().unwrap().held_card_listing.take();
+    if let Some((arrived, on_release)) = held {
+        let _ = arrived.send(());
+        let _ = on_release.await;
+    }
     let state = state.lock().unwrap();
     let data: Vec<Value> = query
         .get("customer")

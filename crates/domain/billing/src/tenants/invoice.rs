@@ -58,6 +58,9 @@ pub struct InvoiceItem {
     pub voided_at: Option<i64>,
 }
 
+/// A Lightning invoice the platform's wallet minted to pay an invoice, which can't
+/// be withdrawn once minted. One is saved only while its invoice is open and has no
+/// other payable one, so an invoice has at most one unsettled and unexpired.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Bolt11 {
     pub id: String,
@@ -71,7 +74,8 @@ pub struct Bolt11 {
 
 /// A hosted Stripe Checkout session opened to pay an invoice on-session, so the
 /// tenant can clear a 3D Secure challenge. `session_id` is Stripe's `cs_…` id and
-/// `url` the hosted page.
+/// `url` the hosted page. One is saved only while its invoice is open and has no
+/// other payable one, so an invoice has at most one unsettled and unexpired.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Checkout {
     pub id: String,
@@ -84,10 +88,10 @@ pub struct Checkout {
 }
 
 /// A write-ahead record of an off-session card charge on `payment_method_id`,
-/// inserted before the Stripe call and dropped once Stripe refuses it. The charge
-/// is idempotent on `id`, so a retry after a lost settle or an unanswered call
-/// replays the same PaymentIntent; `payment_intent_id` is the Stripe `pi_…` that
-/// settled it.
+/// inserted while its invoice is open and before the Stripe call, and dropped once
+/// Stripe refuses it; an invoice has at most one unsettled. The charge is
+/// idempotent on `id`, so a retry after a lost settle or an unanswered call replays
+/// the same PaymentIntent; `payment_intent_id` is the Stripe `pi_…` that settled it.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Intent {
     pub id: String,

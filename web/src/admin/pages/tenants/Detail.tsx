@@ -50,6 +50,9 @@ const EVENTS_SHOWN = 5
 // Days an invoice may stay open before the tenant's relays are paused.
 const GRACE_DAYS = 7
 
+// Cents a draft can come to and still carry forward rather than be billed.
+const CARRY_LIMIT = 100
+
 export default function Detail() {
   const params = useParams()
   const pubkey = () => params.id ?? ""
@@ -79,7 +82,13 @@ export default function Detail() {
   const owed = () => payable().reduce((total, invoice) => total + invoice.amount, 0)
   const paid = () => (loaded(invoices) ?? []).filter(invoice => invoice.paid_at != null).reduce((total, invoice) => total + invoice.amount, 0)
   const unbilled = () => loaded(draft)?.amount ?? 0
-  const waiting = () => (unbilled() > 0 ? `, and ${formatUsd(unbilled())} more is waiting to be billed` : "")
+  const draftNote = () => {
+    const amount = unbilled()
+    if (amount < 0) return `, and a ${formatUsd(-amount)} credit comes off their next invoice`
+    if (amount > CARRY_LIMIT) return `, and ${formatUsd(amount)} more is waiting to be billed`
+    if (amount > 0) return `, and ${formatUsd(amount)} more carries forward to their next invoice`
+    return ""
+  }
   const label = () => profileName(metadata()) || shortenNpub(pubkey())
   const history = createMemo(() => {
     const t = loaded(tenant)
@@ -145,7 +154,7 @@ export default function Detail() {
     const oldest = payable()[0]
     const source = t.stripe_error ? `Stripe said: “${t.stripe_error}”` : t.nwc_error ? `Their wallet couldn't be charged: “${t.nwc_error}”` : ""
     const owing = oldest
-      ? `${formatUsd(owed())} is open on ${payable().length === 1 ? "the invoice" : `${payable().length} invoices, the oldest`} for ${shortPeriod(oldest.period_start, oldest.period_end)}${waiting()}.`
+      ? `${formatUsd(owed())} is open on ${payable().length === 1 ? "the invoice" : `${payable().length} invoices, the oldest`} for ${shortPeriod(oldest.period_start, oldest.period_end)}${draftNote()}.`
       : ""
     const consequence =
       t.churned_at != null
@@ -249,7 +258,7 @@ export default function Detail() {
                       Invoices
                     </h2>
                     <span class="text-[13px] text-zinc-600">
-                      {formatUsd(paid())} paid in all{owed() > 0 ? `, ${formatUsd(owed())} open${waiting()}` : ""}
+                      {formatUsd(paid())} paid in all{owed() > 0 ? `, ${formatUsd(owed())} open${draftNote()}` : ""}
                     </span>
                   </div>
                   <div class="mt-2">

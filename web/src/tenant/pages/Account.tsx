@@ -18,6 +18,9 @@ import StatusBadge from "@/shared/components/StatusBadge"
 
 const INVOICE_PAGE_SIZE = 10
 
+// Cents a draft can come to and still carry forward rather than be invoiced.
+const CARRY_LIMIT = 100
+
 export default function Account() {
   const billing = useBillingStatus()
   const [selectedInvoice, setSelectedInvoice] = createSignal<Invoice | undefined>()
@@ -45,10 +48,12 @@ export default function Account() {
     }),
   )
 
-  const draftNote = () =>
-    billing.openInvoice()
-      ? "These charges will be invoiced once your open invoice is paid."
-      : "Charges accruing this period. You'll be invoiced once a balance is due."
+  const draftNote = (draft: Invoice) => {
+    if (draft.amount < 0)
+      return billing.openInvoice() ? "This credit doesn't change your open invoice. It comes off your next one." : "This credit comes off your next invoice."
+    if (draft.amount <= CARRY_LIMIT) return "This carries forward to your next invoice, since we don't invoice $1 or less."
+    return billing.openInvoice() ? "These charges will be invoiced once your open invoice is paid." : "These charges will be invoiced shortly."
+  }
 
   const nwc = createMemo<PaymentMethodState>(() => {
     const t = billing.tenant()
@@ -116,7 +121,7 @@ export default function Account() {
                       amount={draft().amount}
                       status="draft"
                       periodLabel={formatPeriod(draft().period_start, draft().period_end)}
-                      note={draftNote()}
+                      note={draftNote(draft())}
                       onPrintPdf={() => void printInvoice(draft(), () => listDraftInvoiceItems(draft().tenant_pubkey))}
                       printing={printing()}
                     />

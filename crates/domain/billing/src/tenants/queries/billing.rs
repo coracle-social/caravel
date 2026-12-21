@@ -2,7 +2,7 @@
 
 use sqlx::{PgConnection, PgExecutor, Postgres, QueryBuilder};
 
-use crate::tenants::{Bolt11, Checkout, Invoice, InvoiceItem};
+use crate::tenants::{Bolt11, Checkout, Intent, Invoice, InvoiceItem};
 use caravel_util::error::{Error, Result};
 
 pub async fn get_invoice(db: impl PgExecutor<'_>, id: &str) -> Result<Option<Invoice>> {
@@ -81,6 +81,44 @@ pub async fn list_open_invoices_for_tenant(
     )
     .bind(tenant_pubkey)
     .fetch_all(db)
+    .await?)
+}
+
+/// Read a tenant's open invoices, oldest first, and lock their rows until the
+/// transaction ends, so no payment starts on one meanwhile. Take `lock_tenant`
+/// first, in the order every transaction locking both takes them.
+pub async fn lock_open_invoices_for_tenant(
+    conn: &mut PgConnection,
+    tenant_pubkey: &str,
+) -> Result<Vec<Invoice>> {
+    Ok(sqlx::query_as::<_, Invoice>(
+        "SELECT * FROM invoice
+         WHERE tenant_pubkey = $1 AND paid_at IS NULL AND voided_at IS NULL
+         ORDER BY created_at, seq
+         FOR UPDATE",
+    )
+    .bind(tenant_pubkey)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// Whether a payment on an invoice may still land at `now`: an unsettled card
+/// charge, or a Lightning invoice or Checkout session that is still payable.
+pub async fn has_payment_in_flight(
+    db: impl PgExecutor<'_>,
+    invoice_id: &str,
+    now: i64,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM intent WHERE invoice_id = $1 AND settled_at IS NULL)
+             OR EXISTS (SELECT 1 FROM bolt11
+                        WHERE invoice_id = $1 AND settled_at IS NULL AND expires_at > $2)
+             OR EXISTS (SELECT 1 FROM checkout
+                        WHERE invoice_id = $1 AND settled_at IS NULL AND expires_at > $2)",
+    )
+    .bind(invoice_id)
+    .bind(now)
+    .fetch_one(db)
     .await?)
 }
 
@@ -171,6 +209,19 @@ pub async fn get_payable_checkout_for_invoice(
     )
     .bind(invoice_id)
     .bind(now)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// An invoice's unsettled intent, whose charge may have gone through.
+pub async fn get_pending_intent_for_invoice(
+    db: impl PgExecutor<'_>,
+    invoice_id: &str,
+) -> Result<Option<Intent>> {
+    Ok(sqlx::query_as::<_, Intent>(
+        "SELECT * FROM intent WHERE invoice_id = $1 AND settled_at IS NULL",
+    )
+    .bind(invoice_id)
     .fetch_optional(db)
     .await?)
 }

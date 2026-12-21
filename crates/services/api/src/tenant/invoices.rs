@@ -105,7 +105,7 @@ pub async fn reconcile_invoice(
     ok(billing::require_invoice(&core, &id).await?)
 }
 
-/// A payable Lightning invoice for an invoice.
+/// A payable Lightning invoice for an open invoice, or the settled one that paid it.
 pub async fn ensure_invoice_bolt11(
     State(core): State<Core>,
     Authed(actor): Authed,

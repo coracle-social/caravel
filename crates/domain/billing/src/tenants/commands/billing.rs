@@ -182,6 +182,31 @@ pub async fn mark_bolt11_settled(db: impl PgExecutor<'_>, bolt11_id: &str, now: 
     Ok(())
 }
 
+/// Stamp a Lightning invoice asked of the tenant's wallet, saying whether it wasn't
+/// already, so its wallet is asked to pay it once at a time.
+pub async fn mark_bolt11_nwc_asked(
+    db: impl PgExecutor<'_>,
+    bolt11_id: &str,
+    now: i64,
+) -> Result<bool> {
+    let marked =
+        sqlx::query("UPDATE bolt11 SET nwc_asked_at = $1 WHERE id = $2 AND nwc_asked_at IS NULL")
+            .bind(now)
+            .bind(bolt11_id)
+            .execute(db)
+            .await?;
+    Ok(marked.rows_affected() == 1)
+}
+
+/// Clear a Lightning invoice's stamp once the tenant's wallet refused to pay it.
+pub async fn clear_bolt11_nwc_asked(db: impl PgExecutor<'_>, bolt11_id: &str) -> Result<()> {
+    sqlx::query("UPDATE bolt11 SET nwc_asked_at = NULL WHERE id = $1")
+        .bind(bolt11_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn insert_checkout(
     db: impl PgExecutor<'_>,
     invoice_id: &str,
@@ -211,6 +236,20 @@ pub async fn mark_checkout_settled(
     now: i64,
 ) -> Result<()> {
     sqlx::query("UPDATE checkout SET settled_at = $1 WHERE id = $2 AND settled_at IS NULL")
+        .bind(now)
+        .bind(checkout_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Stamp a Checkout session expired at `now`, once it was expired on Stripe early.
+pub async fn mark_checkout_expired(
+    db: impl PgExecutor<'_>,
+    checkout_id: &str,
+    now: i64,
+) -> Result<()> {
+    sqlx::query("UPDATE checkout SET expires_at = $1 WHERE id = $2 AND expires_at > $1")
         .bind(now)
         .bind(checkout_id)
         .execute(db)

@@ -66,7 +66,7 @@ Tenants:
 - `POST /relays/{id}/import` — a JSONL body of events, returning `{imported, invalid, skipped, rooms_rebuilt, problems}`; a body over 1 GiB is 413 `import-too-large`
 - `GET /invoices/{id}`, `GET /invoices/{id}/items`
 - `POST /invoices/{id}/reconcile` — settle an open invoice the tenant says they paid, without charging them
-- `POST /invoices/{id}/bolt11` — a payable Lightning invoice
+- `POST /invoices/{id}/bolt11` — a payable Lightning invoice for an open invoice, or the settled one that paid it; a paid or void invoice without one is 400 `invoice-not-open`
 - `POST /invoices/{id}/checkout?return_url=` — a Stripe Checkout url
 
 Admins:

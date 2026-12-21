@@ -12,7 +12,7 @@ use crate::Core;
 use crate::usage;
 
 use super::churn::maybe_churn_tenant;
-use super::collect::{reconcile_payments, sync_stripe_customer};
+use super::collect::{collect_invoice, settle_payments, sync_stripe_customer};
 use super::invoices::bill_draft;
 use super::{Collection, reactivate_tenant};
 
@@ -41,11 +41,13 @@ pub async fn reconcile_subscriptions(core: &Core) -> Result<()> {
 
 /// Bring a tenant's billing up to date: re-activate them if they churned and came
 /// back, then price their billable activity, the closed period's overage and the
-/// current period's renewal onto the draft. Churn them if an invoice is past due,
-/// and otherwise collect their open invoices, oldest first, as far as `collection`
-/// goes. Only the oldest unpaid one is charged and reminded of; the rest are only
-/// settled, since the methods that couldn't pay it would only be asked again. Once
-/// none is left open, the draft is billed and collected in the same pass.
+/// current period's renewal onto the draft. Settle what already landed on their
+/// open invoices, so churn is decided on what they still owe; churn them if an
+/// invoice is past due and no payment on one may still land, and otherwise collect
+/// the rest, oldest first, as far as `collection` goes. Only the oldest unpaid one
+/// is charged and reminded of, since the methods that couldn't pay it would only be
+/// asked again. Once none is left open, the draft is billed and collected in the
+/// same pass.
 pub async fn reconcile_subscription(
     core: &Core,
     tenant: &Tenant,
@@ -90,11 +92,17 @@ pub async fn reconcile_subscription(
         reconcile_renewal(core, &tenant, &period).await?;
     }
 
-    let invoices = caravel_billing::tenants::queries::billing::list_open_invoices_for_tenant(
+    let mut invoices = Vec::new();
+    for invoice in caravel_billing::tenants::queries::billing::list_open_invoices_for_tenant(
         core.db.pool(),
         &tenant.pubkey,
     )
-    .await?;
+    .await?
+    {
+        if !settle_payments(core, &tenant, &invoice).await? {
+            invoices.push(invoice);
+        }
+    }
 
     if maybe_churn_tenant(core, &tenant, &invoices).await? {
         return Ok(());
@@ -106,7 +114,7 @@ pub async fn reconcile_subscription(
 
     let mut collection = collection;
     for invoice in &invoices {
-        if !reconcile_payments(core, &tenant, invoice, collection).await? {
+        if !collect_invoice(core, &tenant, invoice, collection).await? {
             collection = Collection::Settle;
         }
     }
@@ -114,7 +122,7 @@ pub async fn reconcile_subscription(
     if let Some(invoice) = bill_draft(core, &tenant).await?
         && invoice.is_open()
     {
-        reconcile_payments(core, &tenant, &invoice, collection).await?;
+        collect_invoice(core, &tenant, &invoice, collection).await?;
     }
 
     Ok(())

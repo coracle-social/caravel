@@ -1,10 +1,11 @@
-//! Collecting an open invoice: Lightning, then the card on file, then a
+//! Collecting an open invoice: the tenant's wallet and card on file, then a
 //! reminder, and the Stripe and wallet calls each needs.
 
 use caravel_billing::tenants::Tenant;
 use caravel_billing::tenants::{Bolt11, Checkout, Invoice, InvoiceMethod};
 use caravel_util::error::{Error, Result};
 use caravel_util::stripe::Charge;
+use caravel_util::wallet::Payment;
 
 use crate::Core;
 
@@ -20,20 +21,25 @@ const MANUAL_PAYMENT_DM: &str = "Payment is due for your relay subscription. Ope
 
 // --- Payments ---
 
-/// Collect an invoice as far as `collection` goes, saying whether it is paid.
-/// Payments that may already be in flight, a Lightning invoice or a Checkout
-/// session the tenant paid, are settled first, so a fresh charge is never made on
-/// top of one; when one's state can't be read, the pass stops rather than charge on
-/// a guess. A failed charge's error is stored on the tenant but never stops the
-/// cascade, while an invoice another pass paid meanwhile stops it there.
-pub(super) async fn reconcile_payments(
+/// Where an attempt to pay an invoice by one of the tenant's saved methods left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Attempt {
+    Paid,
+    /// Not paid, so another method may be charged.
+    Unpaid,
+    /// Not paid yet, but a payment on it may still land, so no other is charged.
+    Pending,
+}
+
+/// Settle what already landed on an open invoice, a Lightning invoice or a Checkout
+/// session the tenant paid, saying whether it is paid. When one's state can't be
+/// read this fails, so the pass stops rather than charge or churn on a guess.
+pub(super) async fn settle_payments(
     core: &Core,
     tenant: &Tenant,
     invoice: &Invoice,
-    collection: Collection,
 ) -> Result<bool> {
     let now = core.clock.now();
-
     if let Some(bolt11) = caravel_billing::tenants::queries::billing::get_bolt11_for_invoice(
         core.db.pool(),
         &invoice.id,
@@ -94,19 +100,25 @@ pub(super) async fn reconcile_payments(
         return cleanup_pending_payments(core, invoice).await.map(|()| true);
     }
 
+    Ok(false)
+}
+
+/// Collect an open invoice whose landed payments were settled as far as
+/// `collection` goes, saying whether it is paid. A failed charge's error is stored
+/// on the tenant; a refused one leaves the next method to be charged, while one
+/// that may still land stops the charging there, as an invoice another pass paid
+/// meanwhile does.
+pub(super) async fn collect_invoice(
+    core: &Core,
+    tenant: &Tenant,
+    invoice: &Invoice,
+    collection: Collection,
+) -> Result<bool> {
     if collection == Collection::Settle {
         return Ok(false);
     }
 
-    if let Some(nwc_url) = &tenant.nwc_url
-        && pay_with_nwc(core, tenant, nwc_url, invoice).await?
-    {
-        return cleanup_pending_payments(core, invoice).await.map(|()| true);
-    }
-
-    if let Some(payment_method_id) = &tenant.stripe_payment_method_id
-        && pay_with_card(core, tenant, invoice, payment_method_id).await?
-    {
+    if charge_saved_methods(core, tenant, invoice).await? {
         return cleanup_pending_payments(core, invoice).await.map(|()| true);
     }
 
@@ -119,19 +131,79 @@ pub(super) async fn reconcile_payments(
     Ok(false)
 }
 
+/// Charge an invoice to the tenant's saved methods, saying whether one paid it. A
+/// method whose payment may still land goes first, and no other is charged while
+/// it may: a card charge of unknown outcome is replayed before the wallet is asked,
+/// and a payment from the wallet that may still land on the invoice's latest
+/// Lightning invoice holds back the card until that expires unpaid. Otherwise the
+/// wallet goes first, unless such a Lightning invoice expired unpaid, so a wallet
+/// that never answers can't hold the card back for good. A pending charge is
+/// replayed on the card it was made on, even one the tenant has since removed, so
+/// its outcome is always learned.
+async fn charge_saved_methods(core: &Core, tenant: &Tenant, invoice: &Invoice) -> Result<bool> {
+    let now = core.clock.now();
+    let latest = caravel_billing::tenants::queries::billing::get_bolt11_for_invoice(
+        core.db.pool(),
+        &invoice.id,
+    )
+    .await?;
+    // The tenant's wallet was asked to pay it and didn't refuse.
+    let asked =
+        latest.filter(|bolt11| bolt11.nwc_asked_at.is_some() && bolt11.settled_at.is_none());
+    if asked.as_ref().is_some_and(|bolt11| now < bolt11.expires_at) {
+        return Ok(false);
+    }
+
+    let intent = caravel_billing::tenants::queries::billing::get_pending_intent_for_invoice(
+        core.db.pool(),
+        &invoice.id,
+    )
+    .await?;
+    let card_first = intent.is_some() || asked.is_some();
+    let card = match intent {
+        Some(intent) => Some(intent.payment_method_id),
+        None => tenant.stripe_payment_method_id.clone(),
+    };
+
+    let by_card = async || match &card {
+        Some(payment_method_id) => pay_with_card(core, tenant, invoice, payment_method_id).await,
+        None => Ok(Attempt::Unpaid),
+    };
+    let by_wallet = async || match &tenant.nwc_url {
+        Some(nwc_url) => pay_with_nwc(core, tenant, nwc_url, invoice).await,
+        None => Ok(Attempt::Unpaid),
+    };
+
+    let attempt = if card_first {
+        match by_card().await? {
+            Attempt::Unpaid => by_wallet().await?,
+            attempt => attempt,
+        }
+    } else {
+        match by_wallet().await? {
+            Attempt::Unpaid => by_card().await?,
+            attempt => attempt,
+        }
+    };
+    Ok(attempt == Attempt::Paid)
+}
+
 /// Pay an invoice from the tenant's wallet, whose url is stored encrypted, saying
-/// whether it is paid. Only the platform's wallet, which issued the Lightning
-/// invoice, can say a payment arrived; when it can't be asked after the tenant's
-/// wallet says it paid, this fails rather than let a card be charged on top. Only a
-/// failure of the tenant's wallet is stored on the tenant; the platform's wallet
-/// failing to make the Lightning invoice is logged instead. An invoice closed
-/// before the Lightning invoice is saved isn't paid from the wallet.
+/// where that left it. The Lightning invoice is stamped asked while the invoice is
+/// locked open, before the wallet is asked, so a pass that finds it closed asks
+/// nothing and one that finds it already asked, or a card charge unsettled, waits
+/// on that payment. Only the platform's wallet, which issued the Lightning invoice,
+/// can say a payment arrived, and when it can't be asked this fails. A payment the
+/// wallet refused can't land, so its stamp is cleared and the card may be tried;
+/// any other may still land until the Lightning invoice expires. Only a failure of
+/// the tenant's wallet is stored on the tenant; the platform's wallet failing to
+/// make the Lightning invoice is logged instead.
 pub(super) async fn pay_with_nwc(
     core: &Core,
     tenant: &Tenant,
     encrypted_nwc_url: &str,
     invoice: &Invoice,
-) -> Result<bool> {
+) -> Result<Attempt> {
     let tenant_wallet = match core
         .config
         .platform_key
@@ -146,7 +218,7 @@ pub(super) async fn pay_with_nwc(
                 Some(&error.to_string()),
             )
             .await?;
-            return Ok(false);
+            return Ok(Attempt::Unpaid);
         }
     };
 
@@ -155,41 +227,76 @@ pub(super) async fn pay_with_nwc(
         Err(Error::Conflict {
             code: "invoice-not-open",
             ..
-        }) => return is_invoice_paid(core, &invoice.id).await,
+        }) => return paid_or_unpaid(core, &invoice.id).await,
         Err(error) => {
             tracing::error!(invoice = %invoice.id, error = %error, "failed to make a lightning invoice");
-            return Ok(false);
+            return Ok(Attempt::Unpaid);
         }
     };
     let now = core.clock.now();
 
-    // A payment that errored may have landed anyway, and one the tenant's wallet says it made may not have.
-    let payment = tenant_wallet.pay_invoice(&bolt11.lnbc, now).await;
-    let settled = match &payment {
-        Ok(()) => core.wallet.is_settled(&bolt11.lnbc, now).await?,
-        Err(_) => core
-            .wallet
-            .is_settled(&bolt11.lnbc, now)
+    let asking = core
+        .db
+        .with_tx(async |conn| {
+            if caravel_billing::tenants::queries::billing::lock_open_invoice(conn, &invoice.id)
+                .await?
+                .is_none()
+            {
+                return Ok(None);
+            }
+            if caravel_billing::tenants::queries::billing::get_pending_intent_for_invoice(
+                &mut *conn,
+                &invoice.id,
+            )
+            .await?
+            .is_some()
+            {
+                return Ok(Some(false));
+            }
+            caravel_billing::tenants::commands::billing::mark_bolt11_nwc_asked(
+                &mut *conn, &bolt11.id, now,
+            )
             .await
-            .unwrap_or(false),
-    };
+            .map(Some)
+        })
+        .await?;
+    match asking {
+        None => return paid_or_unpaid(core, &invoice.id).await,
+        // Another pass asked first, or started a card charge, and that payment may still land.
+        Some(false) => return Ok(Attempt::Pending),
+        Some(true) => {}
+    }
 
-    if !settled {
-        // An invoice paid meanwhile, as by a pass running beside this one, is no failure of the wallet's.
+    let payment = tenant_wallet.pay_invoice(&bolt11.lnbc, now).await;
+    if let Ok(Payment::Refused(_)) = &payment {
+        caravel_billing::tenants::commands::billing::clear_bolt11_nwc_asked(
+            core.db.pool(),
+            &bolt11.id,
+        )
+        .await?;
+    }
+
+    // Even a refused payment is looked up, since the tenant may have paid the same Lightning invoice by hand.
+    if !core.wallet.is_settled(&bolt11.lnbc, now).await? {
+        // An invoice paid meanwhile, as by a Checkout page, is no failure of the wallet's.
         if is_invoice_paid(core, &invoice.id).await? {
-            return Ok(true);
+            return Ok(Attempt::Paid);
         }
-        let error = payment.err().map_or_else(
-            || "it said it paid, but no payment arrived".to_string(),
-            |error| error.to_string(),
-        );
+        let (error, attempt) = match payment {
+            Ok(Payment::Refused(reason)) => (reason, Attempt::Unpaid),
+            Ok(Payment::Sent) => (
+                "it said it paid, but no payment arrived".to_string(),
+                Attempt::Pending,
+            ),
+            Err(error) => (error.to_string(), Attempt::Pending),
+        };
         caravel_billing::tenants::commands::set_tenant_nwc_error(
             core.db.pool(),
             &tenant.pubkey,
             Some(&error),
         )
         .await?;
-        return Ok(false);
+        return Ok(attempt);
     }
 
     core.db
@@ -213,23 +320,33 @@ pub(super) async fn pay_with_nwc(
             .await
         })
         .await?;
-    Ok(true)
+    Ok(Attempt::Paid)
 }
 
-/// Charge an invoice to the tenant's saved card, saying whether it is paid. The
+/// Paid if another payment paid the invoice meanwhile, and otherwise unpaid.
+async fn paid_or_unpaid(core: &Core, invoice_id: &str) -> Result<Attempt> {
+    Ok(if is_invoice_paid(core, invoice_id).await? {
+        Attempt::Paid
+    } else {
+        Attempt::Unpaid
+    })
+}
+
+/// Charge an invoice to the tenant's saved card, saying where that left it. The
 /// charge is written ahead while the invoice is locked open, so a pass that finds
-/// it closed charges nothing and every other pass replays the one pending charge. A
-/// charge Stripe refused is dropped, so the next pass charges afresh; one whose
-/// outcome is unknown stays for the next pass to replay. Either error is stored on
-/// the tenant.
+/// it closed charges nothing, one that finds a payment from the tenant's wallet
+/// that may still land waits on it, and every other pass replays the one pending
+/// charge. A charge Stripe refused is dropped, so another method may be charged and
+/// the next pass charges afresh; one whose outcome is unknown may still land, so it
+/// stays for a later pass to replay. Either error is stored on the tenant.
 pub(super) async fn pay_with_card(
     core: &Core,
     tenant: &Tenant,
     invoice: &Invoice,
     payment_method_id: &str,
-) -> Result<bool> {
+) -> Result<Attempt> {
     let now = core.clock.now();
-    let intent = core
+    let charging = core
         .db
         .with_tx(async |conn| {
             if caravel_billing::tenants::queries::billing::lock_open_invoice(conn, &invoice.id)
@@ -238,6 +355,16 @@ pub(super) async fn pay_with_card(
             {
                 return Ok(None);
             }
+            if caravel_billing::tenants::queries::billing::get_payable_bolt11_for_invoice(
+                &mut *conn,
+                &invoice.id,
+                now,
+            )
+            .await?
+            .is_some_and(|bolt11| bolt11.nwc_asked_at.is_some())
+            {
+                return Ok(Some(None));
+            }
             caravel_billing::tenants::commands::billing::ensure_pending_intent(
                 &mut *conn,
                 &invoice.id,
@@ -245,11 +372,14 @@ pub(super) async fn pay_with_card(
                 now,
             )
             .await
-            .map(Some)
+            .map(|intent| Some(Some(intent)))
         })
         .await?;
-    let Some(intent) = intent else {
-        return is_invoice_paid(core, &invoice.id).await;
+    let intent = match charging {
+        None => return paid_or_unpaid(core, &invoice.id).await,
+        // A payment from the tenant's wallet may still land.
+        Some(None) => return Ok(Attempt::Pending),
+        Some(Some(intent)) => intent,
     };
 
     let charge = core
@@ -274,7 +404,7 @@ pub(super) async fn pay_with_card(
                 Some(&reason),
             )
             .await?;
-            return Ok(false);
+            return Ok(Attempt::Unpaid);
         }
         // It may have gone through, so the attempt stays for the next pass to replay.
         Err(error) => {
@@ -284,7 +414,7 @@ pub(super) async fn pay_with_card(
                 Some(&error.to_string()),
             )
             .await?;
-            return Ok(false);
+            return Ok(Attempt::Pending);
         }
     };
 
@@ -314,7 +444,7 @@ pub(super) async fn pay_with_card(
             .await
         })
         .await?;
-    Ok(true)
+    Ok(Attempt::Paid)
 }
 
 /// Whether an invoice is paid by now, for a payment that found it closed or saw no
@@ -380,12 +510,14 @@ pub(super) async fn cleanup_pending_payments(core: &Core, invoice: &Invoice) -> 
     Ok(())
 }
 
-/// A payable Lightning invoice for an open invoice, reusing an unexpired unsettled
-/// one. A paid or voided invoice gets its existing Lightning invoice, if any, and
-/// never a new one. An expired one is only replaced once the platform's wallet says
-/// it went unpaid; if it was paid, the invoice is settled and it is returned. A new
-/// one is saved only while the invoice is still open and has no payable one, so
-/// callers racing all get the one saved; one that isn't saved is never shown.
+/// A payable Lightning invoice for an open invoice, or the settled one that paid it.
+/// An unexpired unsettled one is reused, but handed out only once the invoice is
+/// confirmed open under its lock, since the caller's copy may be stale; a paid or
+/// voided invoice gets no payable one. An expired one is only replaced once the
+/// platform's wallet says it went unpaid; if it was paid, the invoice is settled and
+/// it is returned. A new one is saved only while the invoice is still open and has
+/// no payable one, so callers racing all get the one saved; one that isn't saved is
+/// never shown.
 pub async fn ensure_bolt11_for_invoice(core: &Core, invoice: &Invoice) -> Result<Bolt11> {
     let now = core.clock.now();
     let existing = caravel_billing::tenants::queries::billing::get_bolt11_for_invoice(
@@ -394,14 +526,33 @@ pub async fn ensure_bolt11_for_invoice(core: &Core, invoice: &Invoice) -> Result
     )
     .await?;
 
+    if let Some(settled) = &existing
+        && settled.settled_at.is_some()
+    {
+        return Ok(settled.clone());
+    }
+
     if !invoice.is_open() {
-        return existing.ok_or_else(|| Error::conflict("invoice-not-open", "invoice is not open"));
+        return Err(Error::conflict("invoice-not-open", "invoice is not open"));
     }
 
     if let Some(existing) = existing {
-        // A settled one means the invoice was paid since the caller read it.
-        if existing.settled_at.is_some() || now < existing.expires_at {
-            return Ok(existing);
+        if now < existing.expires_at {
+            return core
+                .db
+                .with_tx(async |conn| {
+                    if caravel_billing::tenants::queries::billing::lock_open_invoice(
+                        conn,
+                        &invoice.id,
+                    )
+                    .await?
+                    .is_none()
+                    {
+                        return Err(Error::conflict("invoice-not-open", "invoice is not open"));
+                    }
+                    Ok(existing.clone())
+                })
+                .await;
         }
 
         // Only the latest is ever looked up again, so a payment on this one would be lost.
@@ -562,9 +713,7 @@ pub async fn settle_invoice(core: &Core, tenant: &Tenant, invoice: &Invoice) -> 
     if !invoice.is_open() {
         return Ok(());
     }
-    reconcile_payments(core, tenant, invoice, Collection::Settle)
-        .await
-        .map(drop)
+    settle_payments(core, tenant, invoice).await.map(drop)
 }
 
 /// A Stripe billing portal where the tenant manages their saved cards.

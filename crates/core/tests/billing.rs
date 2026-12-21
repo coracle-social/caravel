@@ -8,6 +8,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use anyhow::Result;
 use caravel_billing::relays::RelayStatus;
 use caravel_billing::relays::{PLAN_BASIC, PLAN_GROWTH};
@@ -629,6 +631,213 @@ async fn a_pass_holding_a_churned_tenant_leaves_their_comeback_alone() -> Result
     Ok(())
 }
 
+// A card charge started just before the grace period runs out may still go
+// through, so the pass that crosses the line leaves the invoice open for it.
+#[tokio::test]
+async fn a_card_charge_in_flight_when_grace_runs_out_pays_the_invoice() -> Result<()> {
+    let stripe = FakeStripe::start().await;
+    let mut core = core().await;
+    core.stripe = stripe.stripe();
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    let relay = create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+    stripe.save_card(
+        &get_tenant(&core, &tenant).await?.stripe_customer_id,
+        "pm_1",
+    );
+
+    travel(&core, day(2026, 1, 14) - 1);
+    let pass = get_tenant(&core, &tenant).await?;
+    let (arrived, release) = stripe.hold_next_charge();
+    let collect = async {
+        billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let hourly = async {
+        arrived
+            .await
+            .expect("the tenant's collect charges their card");
+        travel(&core, day(2026, 1, 14));
+        reconcile(&core, &tenant).await?;
+        assert_eq!(get_tenant(&core, &tenant).await?.churned_at, None);
+        release.send(()).expect("the charge awaits Stripe");
+        Ok(())
+    };
+    futures_util::future::try_join(collect, hourly).await?;
+
+    assert_eq!(
+        invoices(&core, &tenant).await?[0].method,
+        Some(InvoiceMethod::Stripe)
+    );
+    assert_eq!(get_tenant(&core, &tenant).await?.churned_at, None);
+    assert_eq!(
+        get_relay(&core, &relay.id).await?.status,
+        RelayStatus::Active
+    );
+
+    Ok(())
+}
+
+// A Lightning invoice the tenant was shown can be paid until it expires, so the pass
+// that crosses the grace line waits on it. Paid within the hour, the payment is
+// recorded and the tenant stays; left to expire, a later pass churns them.
+#[tokio::test]
+async fn a_payable_lightning_invoice_holds_churn_back_until_it_expires() -> Result<()> {
+    let (core, lightning, _) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let (payer, lapser) = (create_tenant(&core).await?, create_tenant(&core).await?);
+    for tenant in [&payer, &lapser] {
+        create_relay(&core, tenant, PLAN_BASIC).await?;
+        reconcile(&core, tenant).await?;
+    }
+
+    // Each Lightning invoice expires an hour later, 50 minutes past the grace line.
+    travel(&core, day(2026, 1, 14) - 600);
+    let mut shown = Vec::new();
+    for tenant in [&payer, &lapser] {
+        let open = invoices(&core, tenant).await?[0].clone();
+        shown.push(billing::ensure_bolt11_for_invoice(&core, &open).await?);
+    }
+
+    travel(&core, day(2026, 1, 14));
+    for tenant in [&payer, &lapser] {
+        reconcile(&core, tenant).await?;
+        assert_eq!(get_tenant(&core, tenant).await?.churned_at, None);
+        assert!(invoices(&core, tenant).await?[0].voided_at.is_none());
+    }
+
+    travel(&core, day(2026, 1, 14) + 1800);
+    lightning.settle(&shown[0].lnbc);
+    reconcile(&core, &payer).await?;
+    assert_eq!(
+        invoices(&core, &payer).await?[0].method,
+        Some(InvoiceMethod::Oob)
+    );
+
+    travel(&core, day(2026, 1, 14) + 3000);
+    for tenant in [&payer, &lapser] {
+        reconcile(&core, tenant).await?;
+    }
+    assert_eq!(get_tenant(&core, &payer).await?.churned_at, None);
+    assert_eq!(
+        get_tenant(&core, &lapser).await?.churned_at,
+        Some(day(2026, 1, 14) + 3000)
+    );
+    assert!(invoices(&core, &lapser).await?[0].voided_at.is_some());
+
+    Ok(())
+}
+
+// A Lightning invoice paid just before it expired, with no pass between, can no
+// longer be paid when the pass that crosses the grace line runs, so that pass
+// settles it before deciding churn.
+#[tokio::test]
+async fn a_payment_that_landed_before_grace_ran_out_is_settled_before_churn() -> Result<()> {
+    let (core, lightning, _) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    let relay = create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+
+    travel(&core, day(2026, 1, 14) - 3600);
+    let open = invoices(&core, &tenant).await?[0].clone();
+    let shown = billing::ensure_bolt11_for_invoice(&core, &open).await?;
+    lightning.settle(&shown.lnbc);
+
+    travel(&core, day(2026, 1, 14));
+    reconcile(&core, &tenant).await?;
+
+    assert_eq!(
+        invoices(&core, &tenant).await?[0].method,
+        Some(InvoiceMethod::Oob)
+    );
+    assert_eq!(get_tenant(&core, &tenant).await?.churned_at, None);
+    assert_eq!(
+        get_relay(&core, &relay.id).await?.status,
+        RelayStatus::Active
+    );
+
+    Ok(())
+}
+
+// A Checkout page, unlike a Lightning invoice, can be withdrawn, so the pass that
+// crosses the grace line expires it on Stripe before churning the tenant.
+#[tokio::test]
+async fn a_pending_checkout_is_expired_before_its_tenant_is_churned() -> Result<()> {
+    let stripe = FakeStripe::start().await;
+    let mut core = core().await;
+    core.stripe = stripe.stripe();
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+
+    travel(&core, day(2026, 1, 13));
+    let open = invoices(&core, &tenant).await?[0].clone();
+    billing::ensure_checkout_for_invoice(
+        &core,
+        &get_tenant(&core, &tenant).await?,
+        &open,
+        "http://app.relay.test/account",
+    )
+    .await?;
+
+    travel(&core, day(2026, 1, 14));
+    reconcile(&core, &tenant).await?;
+
+    assert_eq!(stripe.last_session().status, "expired");
+    assert!(get_tenant(&core, &tenant).await?.churned_at.is_some());
+    assert!(invoices(&core, &tenant).await?[0].voided_at.is_some());
+
+    Ok(())
+}
+
+// A charge whose outcome is unknown holds churn back until a pass replays it, which
+// it does on the card the charge was made on even once the tenant has removed it,
+// so churn is only ever delayed.
+#[tokio::test]
+async fn a_charge_of_unknown_outcome_is_replayed_after_its_card_is_removed() -> Result<()> {
+    let stripe = FakeStripe::start().await;
+    let mut core = core().await;
+    core.stripe = stripe.stripe();
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+
+    // Stripe's answer to the charge was lost, and the card is gone, so a replay is declined.
+    let open = invoices(&core, &tenant).await?[0].clone();
+    caravel_billing::tenants::commands::billing::ensure_pending_intent(
+        core.db.pool(),
+        &open.id,
+        "pm_removed",
+        core.clock.now(),
+    )
+    .await?;
+    stripe.set_decline_charges(true);
+
+    travel(&core, day(2026, 1, 14));
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+    assert_eq!(stripe.charges(), 1);
+    assert_eq!(get_tenant(&core, &tenant).await?.churned_at, None);
+
+    travel(&core, day(2026, 1, 14) + 3600);
+    reconcile(&core, &tenant).await?;
+    assert_eq!(
+        get_tenant(&core, &tenant).await?.churned_at,
+        Some(day(2026, 1, 14) + 3600)
+    );
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_31st_anchor_renews_once_a_month_through_short_months() -> Result<()> {
     let core = core().await;
@@ -749,14 +958,21 @@ async fn a_lightning_invoice_that_may_have_been_paid_isnt_replaced() -> Result<(
         paid.id
     );
 
+    // And so is one reading it paid.
+    let closed = billing::require_invoice(&core, &open.id).await?;
+    assert_eq!(
+        billing::ensure_bolt11_for_invoice(&core, &closed).await?.id,
+        paid.id
+    );
+
     Ok(())
 }
 
-// A caller holding an invoice it read open, as the payment dialog does, gets no
+// A caller holding an invoice it read open, as a billing pass does, gets no
 // Lightning invoice once another method paid it, so the tenant can't pay twice.
 #[tokio::test]
 async fn a_lightning_invoice_isnt_made_for_an_invoice_paid_meanwhile() -> Result<()> {
-    let (core, lightning) = core_on_lightning().await;
+    let (core, lightning, _) = core_on_lightning().await;
 
     travel(&core, day(2026, 1, 7));
     let tenant = create_tenant(&core).await?;
@@ -797,11 +1013,106 @@ async fn a_lightning_invoice_isnt_made_for_an_invoice_paid_meanwhile() -> Result
     Ok(())
 }
 
+// The payment dialog reads the invoice fresh, so once another method paid it, the
+// unpaid Lightning invoice it showed before isn't shown again for the tenant to pay.
+#[tokio::test]
+async fn a_paid_invoice_gets_back_no_lightning_invoice_it_could_be_paid_by_again() -> Result<()> {
+    let (core, _, _) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+    let open = invoices(&core, &tenant).await?[0].clone();
+    billing::ensure_bolt11_for_invoice(&core, &open).await?;
+
+    caravel_billing::tenants::commands::billing::mark_invoice_paid(
+        core.db.pool(),
+        &open.id,
+        InvoiceMethod::Stripe,
+        core.clock.now(),
+    )
+    .await?;
+    let paid = billing::require_invoice(&core, &open.id).await?;
+    let error = billing::ensure_bolt11_for_invoice(&core, &paid)
+        .await
+        .expect_err("a paid invoice's unpaid Lightning invoice isn't handed out");
+    assert!(
+        matches!(
+            error,
+            Error::Conflict {
+                code: "invoice-not-open",
+                ..
+            }
+        ),
+        "{error}"
+    );
+
+    Ok(())
+}
+
+// A pass reads the open invoices before asking Stripe for the tenant's card, so a
+// slow answer can leave it holding an invoice paid meanwhile, and the tenant's
+// wallet mustn't then pay the Lightning invoice the payment dialog showed for it.
+#[tokio::test]
+async fn a_pass_holding_an_invoice_paid_meanwhile_doesnt_pay_its_lightning_invoice() -> Result<()> {
+    let (core, lightning, stripe) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    reconcile(&core, &tenant).await?;
+    let open = invoices(&core, &tenant).await?[0].clone();
+    let shown = billing::ensure_bolt11_for_invoice(&core, &open).await?;
+    hosting::set_tenant_nwc_url(&core, &tenant, &lightning.wallet(Payer::Honest)).await?;
+
+    let pass = get_tenant(&core, &tenant).await?;
+    let (arrived, release) = stripe.hold_next_card_listing();
+    let stale = billing::reconcile_subscription(&core, &pass, Collection::Charge);
+    let paid_by_card = async {
+        arrived.await.expect("the stale pass asks for the card");
+        caravel_billing::tenants::commands::billing::mark_invoice_paid(
+            core.db.pool(),
+            &open.id,
+            InvoiceMethod::Stripe,
+            core.clock.now(),
+        )
+        .await?;
+        release.send(()).expect("the stale pass awaits the card");
+        Ok(())
+    };
+    futures_util::future::try_join(stale, paid_by_card).await?;
+
+    assert_eq!(lightning.requests("pay_invoice"), 0);
+    assert!(!lightning.is_paid(&shown.lnbc));
+    assert_eq!(
+        invoices(&core, &tenant).await?[0].method,
+        Some(InvoiceMethod::Stripe)
+    );
+
+    // Nor is it handed to any other caller still holding the invoice open.
+    let error = billing::ensure_bolt11_for_invoice(&core, &open)
+        .await
+        .expect_err("a paid invoice's unpaid Lightning invoice isn't handed out");
+    assert!(
+        matches!(
+            error,
+            Error::Conflict {
+                code: "invoice-not-open",
+                ..
+            }
+        ),
+        "{error}"
+    );
+
+    Ok(())
+}
+
 // The payment dialog and a billing pass can ask for a Lightning invoice at once, and
 // only the latest one saved is ever looked up again, so both get the same one.
 #[tokio::test]
 async fn lightning_invoices_made_at_once_are_one() -> Result<()> {
-    let (core, lightning) = core_on_lightning().await;
+    let (core, lightning, _) = core_on_lightning().await;
 
     travel(&core, day(2026, 1, 7));
     let tenant = create_tenant(&core).await?;
@@ -809,6 +1120,8 @@ async fn lightning_invoices_made_at_once_are_one() -> Result<()> {
     reconcile(&core, &tenant).await?;
     let open = invoices(&core, &tenant).await?[0].clone();
 
+    // Neither has saved its Lightning invoice when the other looks for one.
+    lightning.hold_invoices(2);
     let (first, second) = futures_util::future::try_join(
         billing::ensure_bolt11_for_invoice(&core, &open),
         billing::ensure_bolt11_for_invoice(&core, &open),
@@ -950,7 +1263,7 @@ async fn a_pass_holding_an_invoice_charged_meanwhile_doesnt_charge_it_again() ->
 // paid: a tenant's wallet saying so isn't enough.
 #[tokio::test]
 async fn a_tenant_wallet_pays_only_when_the_platform_wallet_is_paid() -> Result<()> {
-    let (core, lightning) = core_on_lightning().await;
+    let (core, lightning, _) = core_on_lightning().await;
 
     travel(&core, day(2026, 1, 7));
     let (honest, liar) = (create_tenant(&core).await?, create_tenant(&core).await?);
@@ -992,12 +1305,227 @@ async fn a_tenant_wallet_pays_only_when_the_platform_wallet_is_paid() -> Result<
     Ok(())
 }
 
+// A wallet that refuses can't pay later, so the card is charged in the same pass.
+#[tokio::test]
+async fn a_wallet_that_refuses_leaves_the_card_to_pay_in_the_same_pass() -> Result<()> {
+    let (core, lightning, stripe) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    hosting::set_tenant_nwc_url(&core, &tenant, &lightning.wallet(Payer::Broken)).await?;
+    stripe.save_card(
+        &get_tenant(&core, &tenant).await?.stripe_customer_id,
+        "pm_1",
+    );
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+
+    assert_eq!(lightning.requests("pay_invoice"), 1);
+    assert_eq!(stripe.charges(), 1);
+    assert_eq!(
+        invoices(&core, &tenant).await?[0].method,
+        Some(InvoiceMethod::Stripe)
+    );
+    assert!(get_tenant(&core, &tenant).await?.nwc_error.is_some());
+
+    Ok(())
+}
+
+// A wallet whose answer is lost may have paid, so the card isn't charged, and a
+// later pass records the payment once the platform's wallet shows it.
+#[tokio::test]
+async fn a_wallet_payment_whose_answer_is_lost_isnt_paid_again_by_card() -> Result<()> {
+    let (core, lightning, stripe) = core_on_impatient_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    hosting::set_tenant_nwc_url(&core, &tenant, &lightning.wallet(Payer::Silent)).await?;
+    stripe.save_card(
+        &get_tenant(&core, &tenant).await?.stripe_customer_id,
+        "pm_1",
+    );
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+
+    assert_eq!(stripe.charges(), 0);
+    let open = invoices(&core, &tenant).await?[0].clone();
+    assert!(open.paid_at.is_none());
+
+    let asked = caravel_billing::tenants::queries::billing::get_bolt11_for_invoice(
+        core.db.pool(),
+        &open.id,
+    )
+    .await?
+    .expect("collecting made a Lightning invoice");
+    lightning.settle(&asked.lnbc);
+
+    travel(&core, day(2026, 1, 7) + 600);
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+
+    assert_eq!(stripe.charges(), 0);
+    assert!(invoices(&core, &tenant).await?[0].paid_at.is_some());
+
+    Ok(())
+}
+
+// A wallet that never answers may yet pay the Lightning invoice it was asked to, so
+// the card waits until that expires unpaid, and is then charged before the wallet
+// is asked again.
+#[tokio::test]
+async fn a_wallet_that_never_answers_holds_the_card_back_until_its_lightning_invoice_expires()
+-> Result<()> {
+    let (core, lightning, stripe) = core_on_impatient_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    hosting::set_tenant_nwc_url(&core, &tenant, &lightning.wallet(Payer::Silent)).await?;
+    stripe.save_card(
+        &get_tenant(&core, &tenant).await?.stripe_customer_id,
+        "pm_1",
+    );
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+
+    // The Lightning invoice expires an hour after the first pass made it.
+    for at in [0, 1800, 3600] {
+        travel(&core, day(2026, 1, 7) + at);
+        let pass = get_tenant(&core, &tenant).await?;
+        billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+        assert_eq!(stripe.charges(), usize::from(at == 3600), "at {at}");
+    }
+
+    assert_eq!(lightning.requests("pay_invoice"), 1);
+    let paid = invoices(&core, &tenant).await?[0].clone();
+    assert_eq!(paid.method, Some(InvoiceMethod::Stripe));
+    let asked = caravel_billing::tenants::queries::billing::get_bolt11_for_invoice(
+        core.db.pool(),
+        &paid.id,
+    )
+    .await?
+    .expect("collecting made a Lightning invoice");
+    assert!(!lightning.is_paid(&asked.lnbc));
+
+    Ok(())
+}
+
+// A card charge whose answer is lost may have gone through, so the next pass
+// replays it before the wallet is asked, and the replay's answer pays the invoice.
+#[tokio::test]
+async fn a_card_charge_of_unknown_outcome_is_replayed_before_the_wallet_is_asked() -> Result<()> {
+    let (core, lightning, stripe) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    stripe.save_card(
+        &get_tenant(&core, &tenant).await?.stripe_customer_id,
+        "pm_1",
+    );
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    stripe.set_lose_charge_answers(true);
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+    assert!(invoices(&core, &tenant).await?[0].paid_at.is_none());
+
+    hosting::set_tenant_nwc_url(&core, &tenant, &lightning.wallet(Payer::Honest)).await?;
+    stripe.set_lose_charge_answers(false);
+    travel(&core, day(2026, 1, 7) + 3600);
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+
+    assert_eq!(stripe.charges(), 1);
+    assert_eq!(lightning.requests("pay_invoice"), 0);
+    assert_eq!(
+        invoices(&core, &tenant).await?[0].method,
+        Some(InvoiceMethod::Stripe)
+    );
+
+    Ok(())
+}
+
+// A replay whose answer is lost too leaves the charge as likely to have gone
+// through as before, so the wallet isn't asked in that pass either.
+#[tokio::test]
+async fn a_replay_of_unknown_outcome_holds_the_wallet_back() -> Result<()> {
+    let (core, lightning, stripe) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    stripe.save_card(
+        &get_tenant(&core, &tenant).await?.stripe_customer_id,
+        "pm_1",
+    );
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    stripe.set_lose_charge_answers(true);
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+
+    hosting::set_tenant_nwc_url(&core, &tenant, &lightning.wallet(Payer::Honest)).await?;
+    travel(&core, day(2026, 1, 7) + 3600);
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+
+    assert_eq!(lightning.requests("pay_invoice"), 0);
+    let open = invoices(&core, &tenant).await?[0].clone();
+    assert!(open.paid_at.is_none());
+    assert!(
+        caravel_billing::tenants::queries::billing::get_pending_intent_for_invoice(
+            core.db.pool(),
+            &open.id,
+        )
+        .await?
+        .is_some()
+    );
+
+    Ok(())
+}
+
+// A replay Stripe refuses shows the charge never went through, so the wallet is
+// asked to pay in the same pass.
+#[tokio::test]
+async fn a_refused_replay_leaves_the_wallet_to_pay_in_the_same_pass() -> Result<()> {
+    let (core, lightning, stripe) = core_on_lightning().await;
+
+    travel(&core, day(2026, 1, 7));
+    let tenant = create_tenant(&core).await?;
+    stripe.save_card(
+        &get_tenant(&core, &tenant).await?.stripe_customer_id,
+        "pm_1",
+    );
+    create_relay(&core, &tenant, PLAN_BASIC).await?;
+    stripe.set_decline_charges(true);
+    stripe.set_lose_charge_answers(true);
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+
+    hosting::set_tenant_nwc_url(&core, &tenant, &lightning.wallet(Payer::Honest)).await?;
+    stripe.set_lose_charge_answers(false);
+    travel(&core, day(2026, 1, 7) + 3600);
+    let pass = get_tenant(&core, &tenant).await?;
+    billing::reconcile_subscription(&core, &pass, Collection::Charge).await?;
+
+    assert_eq!(stripe.charges(), 1);
+    let paid = invoices(&core, &tenant).await?[0].clone();
+    assert_eq!(paid.method, Some(InvoiceMethod::Nwc));
+    assert!(
+        caravel_billing::tenants::queries::billing::get_pending_intent_for_invoice(
+            core.db.pool(),
+            &paid.id,
+        )
+        .await?
+        .is_none()
+    );
+
+    Ok(())
+}
+
 // A wallet that can't pay leaves the first invoice open, and the relays created
 // after it wait on the draft. Once a wallet that can pay is connected, one pass pays
 // the open invoice, bills the draft and pays that too.
 #[tokio::test]
 async fn a_wallet_that_pays_the_open_invoice_pays_the_draft_in_the_same_pass() -> Result<()> {
-    let (core, lightning) = core_on_lightning().await;
+    let (core, lightning, _) = core_on_lightning().await;
 
     travel(&core, day(2026, 1, 7));
     let tenant = create_tenant(&core).await?;
@@ -1030,7 +1558,7 @@ async fn a_wallet_that_pays_the_open_invoice_pays_the_draft_in_the_same_pass() -
 
 /// A core whose platform wallet is on a fake Lightning network, with a fake
 /// Bitcoin price and a fake Stripe, so collecting reaches none of them.
-async fn core_on_lightning() -> (Core, FakeLightning) {
+async fn core_on_lightning() -> (Core, FakeLightning, FakeStripe) {
     let lightning = FakeLightning::start().await;
     let bitcoin = FakeBitcoin::start(100_000.0).await;
     let stripe = FakeStripe::start().await;
@@ -1039,5 +1567,13 @@ async fn core_on_lightning() -> (Core, FakeLightning) {
     core.stripe = stripe.stripe();
     core.wallet = Wallet::allowing_private(&lightning.wallet(Payer::Honest))
         .expect("a fake wallet's url parses");
-    (core, lightning)
+    (core, lightning, stripe)
+}
+
+/// A core on a fake Lightning network whose wallets are given up on after two
+/// seconds, so a wallet that never answers doesn't hold a test up for a minute.
+async fn core_on_impatient_lightning() -> (Core, FakeLightning, FakeStripe) {
+    let (mut core, lightning, stripe) = core_on_lightning().await;
+    core.wallet = core.wallet.with_timeout(Duration::from_secs(2));
+    (core, lightning, stripe)
 }

@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::nostr::Client;
 
-/// How long to wait for the wallet to answer.
+/// How long to wait for a wallet to answer, unless it was built to wait otherwise.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 const REQUEST: u16 = 23194;
@@ -35,9 +35,19 @@ pub struct Wallet {
     relays: Vec<String>,
     secret: SecretKey,
     client: Client,
+    timeout: Duration,
 }
 
-/// A wallet's answer: the result, or why there is none.
+/// How a wallet answered being asked to pay an invoice.
+#[derive(Debug)]
+pub enum Payment {
+    /// It says it paid, which only the invoice's issuer can confirm.
+    Sent,
+    /// It refused, with this NIP-47 error, so nothing was paid.
+    Refused(String),
+}
+
+/// A wallet's answer: the result, or the NIP-47 error it refused with.
 #[derive(Deserialize)]
 struct Response {
     #[serde(default)]
@@ -52,6 +62,17 @@ struct ResponseError {
     message: String,
 }
 
+impl Response {
+    /// The result, failing on a refusal as on an answer without one.
+    fn into_result(self) -> Result<Value> {
+        if let Some(error) = self.error {
+            bail!("{}: {}", error.code, error.message);
+        }
+        self.result
+            .ok_or_else(|| anyhow!("the wallet answered without a result"))
+    }
+}
+
 impl Wallet {
     pub fn from_url(url: &str) -> Result<Self> {
         Self::at(url, Client::new)
@@ -62,9 +83,16 @@ impl Wallet {
         Self::at(url, Client::allowing_private)
     }
 
-    /// Another wallet, at `url`, whose relays are reached as this one's are.
+    /// Another wallet, at `url`, whose relays are reached and answers awaited as this
+    /// one's are.
     pub fn connect(&self, url: &str) -> Result<Self> {
         Self::at(url, |secret| self.client.with_key(secret))
+            .map(|wallet| wallet.with_timeout(self.timeout))
+    }
+
+    /// This wallet, waiting `timeout` for each answer.
+    pub fn with_timeout(self, timeout: Duration) -> Self {
+        Self { timeout, ..self }
     }
 
     fn at(url: &str, client: impl FnOnce(SecretKey) -> Client) -> Result<Self> {
@@ -93,6 +121,7 @@ impl Wallet {
             relays,
             client: client(secret.clone()),
             secret,
+            timeout: TIMEOUT,
         })
     }
 
@@ -112,6 +141,7 @@ impl Wallet {
         let result = self
             .call("make_invoice", params, now)
             .await
+            .and_then(Response::into_result)
             .map_err(|error| anyhow!("failed to create invoice: {error}"))?;
         result["invoice"]
             .as_str()
@@ -119,10 +149,21 @@ impl Wallet {
             .ok_or_else(|| anyhow!("the wallet's answer has no invoice"))
     }
 
-    pub async fn pay_invoice(&self, bolt11: &str, now: i64) -> Result<()> {
-        self.call("pay_invoice", json!({ "invoice": bolt11 }), now)
-            .await
-            .map(drop)
+    /// Pay an invoice, saying whether the wallet says it paid or refused. Fails when
+    /// no answer comes or it can't be read, so whether the wallet paid is unknown.
+    pub async fn pay_invoice(&self, bolt11: &str, now: i64) -> Result<Payment> {
+        match self
+            .call("pay_invoice", json!({ "invoice": bolt11 }), now)
+            .await?
+        {
+            Response {
+                error: Some(error), ..
+            } => Ok(Payment::Refused(format!(
+                "{}: {}",
+                error.code, error.message
+            ))),
+            response => response.into_result().map(|_| Payment::Sent),
+        }
     }
 
     /// Whether an invoice this wallet issued has been paid.
@@ -130,12 +171,13 @@ impl Wallet {
         let result = self
             .call("lookup_invoice", json!({ "invoice": bolt11 }), now)
             .await
+            .and_then(Response::into_result)
             .map_err(|error| anyhow!("failed to lookup invoice: {error}"))?;
         Ok(result["state"] == "settled" || result["settled_at"].as_i64().is_some())
     }
 
-    /// Ask the wallet to run `method`, returning its result.
-    async fn call(&self, method: &str, params: Value, now: i64) -> Result<Value> {
+    /// Ask the wallet to run `method`, returning its answer.
+    async fn call(&self, method: &str, params: Value, now: i64) -> Result<Response> {
         let content = nip04_encrypt(
             &self.secret,
             &self.wallet,
@@ -159,17 +201,11 @@ impl Wallet {
         };
         let answer = self
             .client
-            .request(&self.relays, &request, &reply, now, TIMEOUT)
+            .request(&self.relays, &request, &reply, now, self.timeout)
             .await?;
 
         let plaintext = nip04_decrypt(&self.secret, &self.wallet, &answer.content)?;
-        let response: Response = serde_json::from_str(&plaintext)?;
-        if let Some(error) = response.error {
-            bail!("{}: {}", error.code, error.message);
-        }
-        response
-            .result
-            .ok_or_else(|| anyhow!("the wallet answered without a result"))
+        Ok(serde_json::from_str(&plaintext)?)
     }
 }
 
@@ -203,18 +239,19 @@ fn nip04_decrypt(secret: &SecretKey, peer: &PublicKey, payload: &str) -> Result<
 
 /// A Lightning network for tests: wallets reached through one relay on loopback,
 /// which answers their requests itself. An invoice is paid when a wallet pays it,
-/// unless that wallet only says it did.
+/// unless that wallet only says it did, or when the test settles it.
 #[cfg(feature = "testing")]
 pub mod testing {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    use coracle_lib::events::EventContent;
+    use coracle_lib::events::{Event, EventContent};
     use coracle_lib::keys::{PublicKey, SecretKey};
     use coracle_lib::tags::Tags;
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tokio::net::TcpStream;
+    use tokio::sync::Barrier;
     use tokio_tungstenite::tungstenite::Message;
 
     use super::{REQUEST, RESPONSE, nip04_decrypt, nip04_encrypt};
@@ -226,8 +263,10 @@ pub mod testing {
         Honest,
         /// Says it paid, and doesn't.
         Liar,
-        /// Fails, as a wallet behind a relay that refuses it does.
+        /// Refuses with a NIP-47 error, as a wallet that can't pay does.
         Broken,
+        /// Never answers, as a wallet that is offline or whose answer is lost does.
+        Silent,
     }
 
     #[derive(Default)]
@@ -237,6 +276,9 @@ pub mod testing {
         invoices: HashMap<String, bool>,
         /// The method of every request any wallet was sent.
         requests: Vec<String>,
+        /// How many more requests to make an invoice to hold, and where they wait
+        /// for each other.
+        held_invoices: Option<(usize, Arc<Barrier>)>,
     }
 
     #[derive(Clone)]
@@ -280,6 +322,22 @@ pub mod testing {
             self.network.lock().unwrap().invoices[invoice]
         }
 
+        /// Pay an invoice, as a payment that was in flight landing.
+        pub fn settle(&self, invoice: &str) {
+            self.network
+                .lock()
+                .unwrap()
+                .invoices
+                .insert(invoice.to_string(), true);
+        }
+
+        /// Hold the answers to the next `count` requests to make an invoice until all
+        /// of them have arrived, as a slow wallet does for callers racing.
+        pub fn hold_invoices(&self, count: usize) {
+            self.network.lock().unwrap().held_invoices =
+                Some((count, Arc::new(Barrier::new(count))));
+        }
+
         /// How many requests to run `method` the network's wallets were sent.
         pub fn requests(&self, method: &str) -> usize {
             let network = self.network.lock().unwrap();
@@ -311,7 +369,7 @@ pub mod testing {
                 Some("EVENT") => {
                     let request = &message[1];
                     replies.push(json!(["OK", request["id"], true, ""]));
-                    if let Some(response) = respond(&network, request) {
+                    if let Some(response) = respond(&network, request).await {
                         replies.push(json!(["EVENT", subscription, response]));
                     }
                 }
@@ -329,8 +387,9 @@ pub mod testing {
         }
     }
 
-    /// The response of the wallet a request names, as that wallet signs it.
-    fn respond(network: &Mutex<Network>, request: &Value) -> Option<coracle_lib::events::Event> {
+    /// The response of the wallet a request names, as that wallet signs it, once any
+    /// hold on it is released.
+    async fn respond(network: &Mutex<Network>, request: &Value) -> Option<Event> {
         if request["kind"] != REQUEST {
             return None;
         }
@@ -341,44 +400,58 @@ pub mod testing {
             .and_then(|tag| PublicKey::from_hex(tag[1].as_str()?).ok())?;
         let client = PublicKey::from_hex(request["pubkey"].as_str()?).ok()?;
 
-        let mut network = network.lock().unwrap();
-        let (secret, payer) = network.wallets.get(&wallet)?.clone();
-        let call: Value = serde_json::from_str(
-            &nip04_decrypt(&secret, &client, request["content"].as_str()?).ok()?,
-        )
-        .ok()?;
-        let method = call["method"].as_str()?.to_string();
-        let invoice = call["params"]["invoice"].as_str().unwrap_or_default();
-        network.requests.push(method.clone());
+        let (secret, response, hold) = {
+            let mut network = network.lock().unwrap();
+            let (secret, payer) = network.wallets.get(&wallet)?.clone();
+            let call: Value = serde_json::from_str(
+                &nip04_decrypt(&secret, &client, request["content"].as_str()?).ok()?,
+            )
+            .ok()?;
+            let method = call["method"].as_str()?.to_string();
+            let invoice = call["params"]["invoice"].as_str().unwrap_or_default();
+            network.requests.push(method.clone());
 
-        let failure = |code: &str, message: &str| json!({ "result_type": method, "error": { "code": code, "message": message } });
-        let preimage = json!({ "result_type": method, "result": { "preimage": "00".repeat(32) } });
-        let response = match method.as_str() {
-            "make_invoice" => {
-                let made = format!("lnbcfake{}", network.invoices.len());
-                network.invoices.insert(made.clone(), false);
-                json!({ "result_type": method, "result": { "invoice": made } })
-            }
-            "lookup_invoice" => match network.invoices.get(invoice) {
-                Some(&paid) => json!({
-                    "result_type": method,
-                    "result": { "invoice": invoice, "state": if paid { "settled" } else { "pending" } },
-                }),
-                None => failure("NOT_FOUND", "no such invoice"),
-            },
-            "pay_invoice" => match payer {
-                Payer::Honest => match network.invoices.get_mut(invoice) {
-                    Some(paid) if !*paid => {
-                        *paid = true;
-                        preimage
+            let failure = |code: &str, message: &str| json!({ "result_type": method, "error": { "code": code, "message": message } });
+            let preimage =
+                json!({ "result_type": method, "result": { "preimage": "00".repeat(32) } });
+            let mut hold = None;
+            let response = match method.as_str() {
+                "make_invoice" => {
+                    if let Some((count, barrier)) = network.held_invoices.take() {
+                        hold = Some(barrier.clone());
+                        network.held_invoices = (count > 1).then(|| (count - 1, barrier));
                     }
-                    _ => failure("PAYMENT_FAILED", "the invoice can't be paid"),
+                    let made = format!("lnbcfake{}", network.invoices.len());
+                    network.invoices.insert(made.clone(), false);
+                    json!({ "result_type": method, "result": { "invoice": made } })
+                }
+                "lookup_invoice" => match network.invoices.get(invoice) {
+                    Some(&paid) => json!({
+                        "result_type": method,
+                        "result": { "invoice": invoice, "state": if paid { "settled" } else { "pending" } },
+                    }),
+                    None => failure("NOT_FOUND", "no such invoice"),
                 },
-                Payer::Liar => preimage,
-                Payer::Broken => failure("INTERNAL", "the wallet is broken"),
-            },
-            _ => failure("NOT_IMPLEMENTED", "unknown method"),
+                "pay_invoice" => match payer {
+                    Payer::Honest => match network.invoices.get_mut(invoice) {
+                        Some(paid) if !*paid => {
+                            *paid = true;
+                            preimage
+                        }
+                        _ => failure("PAYMENT_FAILED", "the invoice can't be paid"),
+                    },
+                    Payer::Liar => preimage,
+                    Payer::Broken => failure("INTERNAL", "the wallet is broken"),
+                    Payer::Silent => return None,
+                },
+                _ => failure("NOT_IMPLEMENTED", "unknown method"),
+            };
+            (secret, response, hold)
         };
+
+        if let Some(barrier) = hold {
+            barrier.wait().await;
+        }
 
         let hashed = EventContent::new()
             .with_content(nip04_encrypt(&secret, &client, &response.to_string()))

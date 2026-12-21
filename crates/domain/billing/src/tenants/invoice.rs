@@ -9,7 +9,22 @@
 //! open invoice, under its row lock, and an invoice has at most one payable of each
 //! kind. Collection pays open invoices oldest first, charging none past the first
 //! that stays unpaid; once none is left open, the draft is billed and collected in
-//! the same pass.
+//! the same pass. Of the tenant's saved methods, one whose payment may still land
+//! goes first, and no other is charged while it may: a card charge of unknown
+//! outcome is replayed before the wallet is asked to pay, and while a Lightning
+//! invoice the wallet was asked to pay, and didn't refuse, is still payable, the
+//! card isn't charged. Otherwise the wallet is asked before the card is charged,
+//! unless such a Lightning invoice expired unpaid, when the card goes first.
+//!
+//! A tenant whose oldest open invoice is past the grace period is churned, voiding
+//! their open invoices and draft, but never while a payment on one may still land.
+//! A pass settles what already landed before deciding, and expires any payable
+//! Checkout session on Stripe. While a card charge is unsettled, whether in flight
+//! or of unknown outcome until a later pass replays it, or a Lightning invoice is
+//! still payable, the tenant isn't churned. The decision and the void are made
+//! holding the tenant's lock and then their open invoices', so no payment starts
+//! between them. Churn is delayed, never skipped: the first pass to find nothing in
+//! flight churns.
 
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +97,10 @@ pub struct Bolt11 {
     pub created_at: i64,
     pub expires_at: i64,
     pub settled_at: Option<i64>,
+    /// When the tenant's wallet was asked to pay it, set while its invoice is open
+    /// and before the wallet is asked, and cleared once the wallet refuses. Until it
+    /// expires, a payment from the wallet may still land on it.
+    pub nwc_asked_at: Option<i64>,
 }
 
 /// A hosted Stripe Checkout session opened to pay an invoice on-session, so the
@@ -95,6 +114,7 @@ pub struct Checkout {
     pub session_id: String,
     pub url: String,
     pub created_at: i64,
+    /// When it stops being payable, brought forward if it is expired on Stripe early.
     pub expires_at: i64,
     pub settled_at: Option<i64>,
 }

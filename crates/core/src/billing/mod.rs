@@ -24,7 +24,7 @@ const GRACE_PERIOD_SECS: i64 = 7 * 24 * 60 * 60;
 pub enum Collection {
     /// Only settle what the tenant already paid out of band.
     Settle,
-    /// Also charge the tenant's wallet, then their saved card.
+    /// Also charge the tenant's wallet and their saved card.
     Charge,
     /// Also send a payment reminder when neither charge goes through.
     ChargeAndRemind,

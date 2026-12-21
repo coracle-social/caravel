@@ -1,4 +1,4 @@
-import { createEffect, createResource, createSignal, Show } from "solid-js"
+import { createEffect, createResource, createSignal, Match, Show, Switch } from "solid-js"
 import QRCode from "qrcode"
 import Modal from "@/shared/components/Modal"
 import ModalHeader from "@/shared/components/ModalHeader"
@@ -9,7 +9,7 @@ import LightningPayBody, { type Lightning } from "@/shared/components/payment/Li
 import { billingTenant, setToastMessage } from "@/shared/lib/state"
 import { copyToClipboard } from "@/shared/lib/clipboard"
 import { useRedirect } from "@/shared/lib/useRedirect"
-import { createInvoiceCheckout, ensureInvoiceBolt11, listInvoiceItems, reconcileInvoice, type Invoice } from "@/shared/lib/api"
+import { createInvoiceCheckout, ensureInvoiceBolt11, getInvoice, invoiceStatus, listInvoiceItems, reconcileInvoice, type Invoice, type InvoiceStatus } from "@/shared/lib/api"
 import { autopayConfigured } from "@/shared/lib/paymentMethod"
 import { formatError, formatPeriod, formatUsd } from "@/shared/lib/format"
 import { loaded } from "@/shared/lib/resource"
@@ -17,7 +17,7 @@ import { loaded } from "@/shared/lib/resource"
 type PayStatus = "idle" | "loading" | "success" | "error"
 type PayMethod = "lightning" | "card"
 
-type PaymentInvoice = Pick<Invoice, "id" | "amount"> &
+type PaymentInvoice = Pick<Invoice, "id" | "amount" | "paid_at" | "voided_at"> &
   Partial<Pick<Invoice, "period_start" | "period_end">>
 
 type PaymentDialogProps = {
@@ -34,6 +34,8 @@ export default function PaymentDialog(props: PaymentDialogProps) {
   const [payMethod, setPayMethod] = createSignal<PayMethod>("lightning")
   const [showPaymentSetup, setShowPaymentSetup] = createSignal(false)
   const [setupSaved, setSetupSaved] = createSignal(false)
+  // A paid or void invoice can't be paid, so the dialog says which it is instead.
+  const [status, setStatus] = createSignal<InvoiceStatus>("open")
   const [items] = createResource(
     () => (props.open ? props.invoice.id : undefined),
     listInvoiceItems,
@@ -52,16 +54,28 @@ export default function PaymentDialog(props: PaymentDialogProps) {
     setLightning({ status: "loading" })
 
     try {
-      const { lnbc } = await ensureInvoiceBolt11(props.invoice.id)
+      const { lnbc, settled_at } = await ensureInvoiceBolt11(props.invoice.id)
+      if (settled_at != null) {
+        setStatus("paid")
+        return
+      }
       setLightning({ status: "ready", lnbc, qr: await QRCode.toDataURL(lnbc, { width: 256, margin: 2 }) })
     } catch (e) {
+      // The API refuses a Lightning invoice for an invoice that closed after the dialog's copy was read.
+      const current = await getInvoice(props.invoice.id).catch(() => undefined)
+      if (current && invoiceStatus(current) !== "open") {
+        setStatus(invoiceStatus(current))
+        return
+      }
       setLightning({ status: "error", message: formatError(e, "Failed to generate Lightning invoice") })
     }
   }
 
   createEffect(() => {
     if (!props.open || !props.invoice.id) return
-    void loadBolt11()
+    const known = invoiceStatus(props.invoice)
+    setStatus(known)
+    if (known === "open") void loadBolt11()
   })
 
   createEffect(() => {
@@ -75,6 +89,9 @@ export default function PaymentDialog(props: PaymentDialogProps) {
       const invoice = await reconcileInvoice(props.invoice.id)
       if (invoice.paid_at != null) {
         setPayStatus("success")
+      } else if (invoice.voided_at != null) {
+        setPayStatus("idle")
+        setStatus("void")
       } else {
         setPayStatus("error")
         setToastMessage("Payment not yet confirmed. Please try again after sending.")
@@ -100,7 +117,7 @@ export default function PaymentDialog(props: PaymentDialogProps) {
   return (
     <>
     <Modal open={props.open} onClose={handleClose}>
-      <ModalHeader title="Pay Invoice" onClose={handleClose}>
+      <ModalHeader title={status() === "open" ? "Pay Invoice" : "Invoice"} onClose={handleClose}>
         <p class="text-2xl font-bold text-gray-900 mt-1">{amountLabel()}</p>
         <Show when={periodLabel()}>
           <p class="text-xs text-gray-500 mt-0.5">Billing period {periodLabel()}</p>
@@ -108,8 +125,7 @@ export default function PaymentDialog(props: PaymentDialogProps) {
       </ModalHeader>
 
       <div class="px-6 py-4 min-h-[240px] flex flex-col items-center justify-center">
-        <Show
-          when={payStatus() === "success"}
+        <Switch
           fallback={
             <div class="w-full space-y-4">
               <Show when={(loaded(items) ?? []).length > 0}>
@@ -154,30 +170,42 @@ export default function PaymentDialog(props: PaymentDialogProps) {
             </div>
           }
         >
-          <div class="text-center space-y-3">
-            <div class="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-green-100">
-              <svg class="w-6 h-6 text-green-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
+          <Match when={payStatus() === "success"}>
+            <div class="text-center space-y-3">
+              <div class="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-green-100">
+                <svg class="w-6 h-6 text-green-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              </div>
+              <p class="text-sm font-medium text-gray-900">Payment confirmed!</p>
+              <p class="text-xs text-gray-500">Thank you. Your payment was received.</p>
+              <Show when={(props.offerSetup ?? true) && !hasAutopay()}>
+                <button
+                  type="button"
+                  onClick={() => setShowPaymentSetup(true)}
+                  class="mt-2 inline-flex items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 transition-colors"
+                >
+                  Set up automatic payments
+                </button>
+              </Show>
             </div>
-            <p class="text-sm font-medium text-gray-900">Payment confirmed!</p>
-            <p class="text-xs text-gray-500">Thank you. Your payment was received.</p>
-            <Show when={(props.offerSetup ?? true) && !hasAutopay()}>
-              <button
-                type="button"
-                onClick={() => setShowPaymentSetup(true)}
-                class="mt-2 inline-flex items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 transition-colors"
-              >
-                Set up automatic payments
-              </button>
-            </Show>
-          </div>
-        </Show>
+          </Match>
+          <Match when={status() !== "open"}>
+            <div class="text-center space-y-1">
+              <p class="text-sm font-medium text-gray-900">
+                {status() === "paid" ? "This invoice is paid." : "This invoice is void."}
+              </p>
+              <p class="text-xs text-gray-500">
+                {status() === "paid" ? "Nothing more is owed on it." : "It was cancelled, so nothing is owed on it."}
+              </p>
+            </div>
+          </Match>
+        </Switch>
       </div>
 
       <div class="px-6 py-4 flex justify-between gap-3 border-t border-gray-100">
         <Show
-          when={payStatus() !== "success"}
+          when={payStatus() !== "success" && status() === "open"}
           fallback={
             <div class="flex justify-end w-full">
               <button

@@ -12,6 +12,10 @@ use caravel_util::stripe::Stripe;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
+/// When every checkout session expires, 2100-01-01, so one stays open until a test
+/// completes or expires it.
+const SESSION_EXPIRES_AT: i64 = 4_102_444_800;
+
 #[derive(Clone, Debug)]
 pub struct CheckoutSession {
     pub id: String,
@@ -42,6 +46,8 @@ pub struct StripeState {
     reasons: HashMap<String, String>,
     /// Decline every new card charge while set.
     decline_charges: bool,
+    /// Lose the answer to every card charge while set, though the charge is made.
+    lose_charge_answers: bool,
     /// Each charge's answer by idempotency key, which Stripe replays.
     charges: HashMap<String, (StatusCode, Value)>,
     /// Each customer's saved card.
@@ -51,6 +57,8 @@ pub struct StripeState {
     /// The next listing of saved cards to hold: told when it arrives, then held
     /// until released.
     held_card_listing: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// The next card charge to hold, the same way.
+    held_charge: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
 impl StripeState {
@@ -219,6 +227,13 @@ impl FakeStripe {
         self.state().decline_charges = decline;
     }
 
+    /// Make card charges but lose Stripe's answers from now on, or stop losing them,
+    /// as a timeout between us and Stripe would, so a charge's outcome is unknown
+    /// until a replay's answer arrives.
+    pub fn set_lose_charge_answers(&self, lose: bool) {
+        self.state().lose_charge_answers = lose;
+    }
+
     /// How many card charges were asked for, counting each replay of one as that one.
     pub fn charges(&self) -> usize {
         self.state().charges.len()
@@ -230,6 +245,15 @@ impl FakeStripe {
         let (arrived, on_arrival) = oneshot::channel();
         let (release, on_release) = oneshot::channel();
         self.state().held_card_listing = Some((arrived, on_release));
+        (on_arrival, release)
+    }
+
+    /// Hold the next card charge before Stripe answers it, as a charge in flight is,
+    /// returning a signal it arrived and the sender that releases it.
+    pub fn hold_next_charge(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (arrived, on_arrival) = oneshot::channel();
+        let (release, on_release) = oneshot::channel();
+        self.state().held_charge = Some((arrived, on_release));
         (on_arrival, release)
     }
 
@@ -250,7 +274,7 @@ fn session_json(session: &CheckoutSession) -> Value {
         "customer": session.customer,
         "subscription": session.subscription,
         "metadata": { "membership_id": session.membership_id },
-        "expires_at": 0,
+        "expires_at": SESSION_EXPIRES_AT,
     })
 }
 
@@ -272,7 +296,8 @@ async fn create_customer(State(state): State<Shared>) -> Json<Value> {
 }
 
 /// Charge a card, or decline it while `decline_charges` is set, replaying the first
-/// answer given for an idempotency key as Stripe does.
+/// answer given for an idempotency key as Stripe does, once any hold on it is
+/// released. While `lose_charge_answers` is set, the answer is lost on the way back.
 async fn create_payment_intent(
     State(state): State<Shared>,
     headers: HeaderMap,
@@ -282,23 +307,32 @@ async fn create_payment_intent(
         .and_then(|key| key.to_str().ok())
         .unwrap_or_default()
         .to_string();
+    let held = state.lock().unwrap().held_charge.take();
+    if let Some((arrived, on_release)) = held {
+        let _ = arrived.send(());
+        let _ = on_release.await;
+    }
     let mut state = state.lock().unwrap();
-    if let Some((status, body)) = state.charges.get(&key) {
-        return (*status, Json(body.clone()));
+    if !state.charges.contains_key(&key) {
+        let answer = if state.decline_charges {
+            let error =
+                json!({ "error": { "type": "card_error", "message": "Your card was declined." } });
+            (StatusCode::PAYMENT_REQUIRED, error)
+        } else {
+            (
+                StatusCode::OK,
+                json!({ "id": state.id("pi"), "status": "succeeded" }),
+            )
+        };
+        state.charges.insert(key.clone(), answer);
     }
 
-    let answer = if state.decline_charges {
-        let error =
-            json!({ "error": { "type": "card_error", "message": "Your card was declined." } });
-        (StatusCode::PAYMENT_REQUIRED, error)
-    } else {
-        (
-            StatusCode::OK,
-            json!({ "id": state.id("pi"), "status": "succeeded" }),
-        )
-    };
-    state.charges.insert(key, answer.clone());
-    (answer.0, Json(answer.1))
+    if state.lose_charge_answers {
+        let error = json!({ "error": { "message": "The answer never arrived." } });
+        return (StatusCode::GATEWAY_TIMEOUT, Json(error));
+    }
+    let (status, body) = state.charges[&key].clone();
+    (status, Json(body))
 }
 
 async fn list_payment_methods(

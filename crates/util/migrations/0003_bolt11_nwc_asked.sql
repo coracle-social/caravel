@@ -1,0 +1,1 @@
+ALTER TABLE bolt11 ADD COLUMN nwc_asked_at BIGINT;

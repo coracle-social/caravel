@@ -177,7 +177,10 @@ fn authorize(
 
     let pubkey = event.pubkey;
     if !route.instance.state().snapshot.has_access(&pubkey) {
-        return Err(Refused::new(StatusCode::FORBIDDEN, "unauthorized"));
+        return Err(Refused::new(
+            StatusCode::FORBIDDEN,
+            "only members of this relay can use its media server",
+        ));
     }
 
     let hashes = event.tags.values("x").filter_map(parse_name).collect();

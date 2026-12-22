@@ -155,7 +155,10 @@ async fn outsiders_are_refused_with_a_reason() {
 
     let refused = upload(&server, &relay, &SecretKey::generate(), b"hi", "text/plain").await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
-    assert_eq!(refused.header("x-reason"), Some("unauthorized"));
+    assert_eq!(
+        refused.header("x-reason"),
+        Some("only members of this relay can use its media server")
+    );
     assert_eq!(
         refused.header("access-control-expose-headers"),
         Some("x-reason")

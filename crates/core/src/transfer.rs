@@ -191,11 +191,7 @@ async fn store_batch(
                     .await?;
                     if stored == Saved::New {
                         caravel_operations::moderation::commands::queue_event(
-                            &mut *conn,
-                            &core.config,
-                            relay,
-                            event,
-                            now,
+                            &mut *conn, relay, event, now,
                         )
                         .await?;
                     }

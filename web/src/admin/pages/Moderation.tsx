@@ -27,7 +27,7 @@ export default function Moderation() {
   }
 
   return (
-    <Page title="Moderation" subtitle="Events and uploads on relays not owned by admins, newest first">
+    <Page title="Moderation" subtitle="Events and uploads on every relay, newest first">
       <div class="max-w-4xl space-y-6">
         <div class="space-y-3">
           <Tabs

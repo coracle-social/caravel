@@ -1,6 +1,5 @@
 //! Reading the moderation feed, newest first, and the whitelist. The feed leaves
-//! out relays the `admins` own and events that run a relay, whatever the queue
-//! holds.
+//! out events that run a relay, whatever the queue holds.
 
 use std::collections::HashMap;
 
@@ -21,11 +20,7 @@ const PAGE_ITEMS: usize = 5000;
 
 /// The queued items, on relays that aren't whitelisted, newest first by when they
 /// were queued, up to and including `until`, or the newest when it is None.
-pub async fn list_unmoderated(
-    pool: &PgPool,
-    admins: &[String],
-    until: Option<i64>,
-) -> Result<ModerationPage> {
+pub async fn list_unmoderated(pool: &PgPool, until: Option<i64>) -> Result<ModerationPage> {
     let until = until.unwrap_or(i64::MAX);
 
     let events = sqlx::query(
@@ -33,11 +28,10 @@ pub async fn list_unmoderated(
          FROM queued_event q
          JOIN event e ON e.relay_id = q.relay_id AND e.id = q.event_id
          JOIN relay r ON r.id = q.relay_id
-         WHERE q.seen_at <= $3 AND NOT r.whitelisted AND r.tenant_pubkey <> ALL($1)
-           AND e.pubkey <> decode(r.pubkey, 'hex') AND e.kind <> ALL($2)
-         ORDER BY q.seen_at DESC, e.seq DESC LIMIT $4",
+         WHERE q.seen_at <= $2 AND NOT r.whitelisted
+           AND e.pubkey <> decode(r.pubkey, 'hex') AND e.kind <> ALL($1)
+         ORDER BY q.seen_at DESC, e.seq DESC LIMIT $3",
     )
-    .bind(admins)
     .bind(unreviewable_kinds().map(i32::from).collect::<Vec<_>>())
     .bind(until)
     .bind(PAGE_ITEMS as i64 + 1)
@@ -50,10 +44,9 @@ pub async fn list_unmoderated(
          JOIN blob_owner o ON o.relay_id = q.relay_id AND o.blob_sha256 = q.blob_sha256
          JOIN blob b ON b.relay_id = q.relay_id AND b.sha256 = q.blob_sha256
          JOIN relay r ON r.id = q.relay_id
-         WHERE NOT r.whitelisted AND r.tenant_pubkey <> ALL($1) AND o.created_at <= $2
-         ORDER BY o.created_at DESC LIMIT $3",
+         WHERE NOT r.whitelisted AND o.created_at <= $1
+         ORDER BY o.created_at DESC LIMIT $2",
     )
-    .bind(admins)
     .bind(until)
     .bind(PAGE_LEGIBLE_ITEMS as i64 + 1)
     .fetch_all(pool)
@@ -64,11 +57,7 @@ pub async fn list_unmoderated(
 
 /// Every item up for review, queued or not, newest first, up to and including
 /// `until`, or the newest when it is None.
-pub async fn list_all(
-    pool: &PgPool,
-    admins: &[String],
-    until: Option<i64>,
-) -> Result<ModerationPage> {
+pub async fn list_all(pool: &PgPool, until: Option<i64>) -> Result<ModerationPage> {
     let until = until.unwrap_or(i64::MAX);
 
     let events = sqlx::query(
@@ -76,11 +65,10 @@ pub async fn list_all(
          FROM event e
          JOIN relay r ON r.id = e.relay_id
          LEFT JOIN queued_event q ON q.relay_id = e.relay_id AND q.event_id = e.id
-         WHERE r.tenant_pubkey <> ALL($1) AND e.pubkey <> decode(r.pubkey, 'hex')
-           AND e.kind <> ALL($2) AND e.seen_at <= $3
-         ORDER BY e.seen_at DESC, e.seq DESC LIMIT $4",
+         WHERE e.pubkey <> decode(r.pubkey, 'hex')
+           AND e.kind <> ALL($1) AND e.seen_at <= $2
+         ORDER BY e.seen_at DESC, e.seq DESC LIMIT $3",
     )
-    .bind(admins)
     .bind(unreviewable_kinds().map(i32::from).collect::<Vec<_>>())
     .bind(until)
     .bind(PAGE_ITEMS as i64 + 1)
@@ -91,12 +79,10 @@ pub async fn list_all(
         "SELECT o.relay_id, o.created_at AS seen_at, q.blob_sha256 IS NOT NULL AS is_queued, o.pubkey, b.sha256, b.type, b.size
          FROM blob_owner o
          JOIN blob b ON b.relay_id = o.relay_id AND b.sha256 = o.blob_sha256
-         JOIN relay r ON r.id = o.relay_id
          LEFT JOIN queued_blob q ON q.relay_id = o.relay_id AND q.blob_sha256 = o.blob_sha256
-         WHERE r.tenant_pubkey <> ALL($1) AND o.created_at <= $2
-         ORDER BY o.created_at DESC LIMIT $3",
+         WHERE o.created_at <= $1
+         ORDER BY o.created_at DESC LIMIT $2",
     )
-    .bind(admins)
     .bind(until)
     .bind(PAGE_LEGIBLE_ITEMS as i64 + 1)
     .fetch_all(pool)

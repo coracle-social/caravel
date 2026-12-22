@@ -4,24 +4,22 @@
 use coracle_lib::events::Event;
 use sqlx::PgExecutor;
 
-use super::rules::{is_exempt, is_reviewable};
+use super::rules::is_reviewable;
 use super::{BlobKey, EventKey};
 use caravel_billing::relays::Relay;
-use caravel_util::config::Config;
 use caravel_util::error::{Error, Result};
 
 /// Queue an event the relay just stored at `seen_at` for review, unless the relay is
-/// exempt or whitelisted, or the event runs the relay. An event already queued is
+/// whitelisted, or the event runs the relay. An event already queued is
 /// the replaced version's, which the cascade carried over to this one with the old
 /// version's time, so it takes this one's.
 pub async fn queue_event(
     db: impl PgExecutor<'_>,
-    config: &Config,
     relay: &Relay,
     event: &Event,
     seen_at: i64,
 ) -> Result<()> {
-    if is_exempt(relay, config) || !is_reviewable(relay, event) {
+    if !is_reviewable(relay, event) {
         return Ok(());
     }
 
@@ -38,18 +36,9 @@ pub async fn queue_event(
     Ok(())
 }
 
-/// Queue a blob newly stored on a relay for review, unless the relay is exempt or
+/// Queue a blob newly stored on a relay for review, unless the relay is
 /// whitelisted.
-pub async fn queue_blob(
-    db: impl PgExecutor<'_>,
-    config: &Config,
-    relay: &Relay,
-    sha256: &str,
-) -> Result<()> {
-    if is_exempt(relay, config) {
-        return Ok(());
-    }
-
+pub async fn queue_blob(db: impl PgExecutor<'_>, relay: &Relay, sha256: &str) -> Result<()> {
     sqlx::query(
         "INSERT INTO queued_blob (relay_id, blob_sha256)
          SELECT id, $2 FROM relay WHERE id = $1 AND NOT whitelisted

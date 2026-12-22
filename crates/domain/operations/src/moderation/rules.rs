@@ -4,15 +4,8 @@
 use coracle_lib::events::Event;
 
 use caravel_billing::relays::Relay;
-use caravel_util::config::Config;
 use caravel_util::nostr::encryption::is_encrypted;
 use caravel_util::nostr::kinds;
-
-/// Whether a relay is exempt from moderation: an admin owns it, so its items never
-/// enter the feed.
-pub fn is_exempt(relay: &Relay, config: &Config) -> bool {
-    config.is_admin(&relay.tenant_pubkey)
-}
 
 /// The kinds that run a relay rather than say anything, which no review covers:
 /// kinds no client reads, room moderation and join requests, and relay and room

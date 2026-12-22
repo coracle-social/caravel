@@ -33,11 +33,7 @@ pub async fn store(
             let mut published = Vec::new();
             if saved == Saved::New {
                 caravel_operations::moderation::commands::queue_event(
-                    &mut *conn,
-                    &core.config,
-                    relay,
-                    event,
-                    now,
+                    &mut *conn, relay, event, now,
                 )
                 .await?;
                 match event.kind {

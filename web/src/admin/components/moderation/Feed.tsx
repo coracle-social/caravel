@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js"
-import { uniq } from "@welshman/lib"
-import type { ModerationItem, ModerationPage, Relay } from "@/shared/lib/api"
+import { partition, uniq } from "@welshman/lib"
+import { canonicalHost, relayName, type ModerationItem, type ModerationPage, type Relay } from "@/shared/lib/api"
 import LoadingState from "@/shared/components/LoadingState"
 import Dwell from "@/admin/components/Dwell"
 import Digest from "@/admin/components/moderation/Digest"
@@ -63,7 +63,15 @@ export default function Feed(props: {
 
     if (!q) return matching
 
-    const searchable = matching.map(item => {
+    // Hosts match exactly, since relays share a domain that a fuzzy match would find on all of them.
+    const isOnHost = (item: ModerationItem) => {
+      const relay = props.relays.get(item.relay_id)
+      return relay !== undefined && [canonicalHost(relay), relay.custom_domain].some(host => host.toLowerCase().includes(q.toLowerCase()))
+    }
+    const [onHost, others] = partition(isOnHost, matching)
+
+    const searchable = others.map(item => {
+      const relay = props.relays.get(item.relay_id)
       let content = ""
       if (item.type === "upload") content = `${item.data.type} ${item.data.sha256}`
       else if (item.is_legible) content = item.data.content
@@ -72,12 +80,12 @@ export default function Feed(props: {
         item,
         pubkey: item.data.pubkey,
         author: metadata()[item.data.pubkey]?.name ?? metadata()[item.data.pubkey]?.display_name ?? "",
-        relay: props.relays.get(item.relay_id)?.info_name ?? item.relay_id,
+        relay: relay ? relayName(relay) : item.relay_id,
         content,
       }
     })
 
-    return fuzzySearch(searchable, ["pubkey", "author", "relay", "content"], q).map(result => result.item)
+    return [...onHost, ...fuzzySearch(searchable, ["pubkey", "author", "relay", "content"], q).map(result => result.item)]
   })
 
   const entries = createMemo<(ModerationItem | DigestEntry)[]>(previous => collapse(filtered(), previous), [])

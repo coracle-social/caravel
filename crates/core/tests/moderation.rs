@@ -1,5 +1,5 @@
 //! The moderation feed, ported from zooid's API tests: events and uploads on relays
-//! admins don't own, newest first, each queued as it arrives until an admin reviews
+//! whoever owns them, newest first, each queued as it arrives until an admin reviews
 //! it. A whitelisted relay's items skip the queue, and its queued items stay out of
 //! Unmoderated. The feed reads every relay, so each test reads up to its own time
 //! and looks only at its own relays.
@@ -57,26 +57,16 @@ async fn the_feed_holds_events_and_uploads_newest_first() -> Result<()> {
 
     let tenant = create_tenant(&core).await?;
     let relay = create_relay(&core, &tenant, "free").await?;
-    testing::insert_tenant(&core, &admin_pubkey(&core)).await;
-    let exempt = create_relay(&core, &admin_pubkey(&core), "free").await?;
 
     travel(&core, start);
     let note = sign_event(&author, 1, "note", &[], start);
     let join = sign_event(&author, kinds::RELAY_JOIN, "", &[], start);
     save(&core, &relay, &[note.clone(), join]).await?;
-    save(
-        &core,
-        &exempt,
-        &[sign_event(&author, 1, "admin's", &[], start)],
-    )
-    .await?;
 
     travel(&core, start + 10);
     upload(&core, &relay, "abc", &author.public_key().to_hex()).await?;
-    upload(&core, &exempt, "def", &author.public_key().to_hex()).await?;
 
     let page = moderation::list_unmoderated(&core, Some(start + 10)).await?;
-    assert!(filter_relay(&page, &exempt).is_empty());
     let items = filter_relay(&page, &relay);
     assert_eq!(list_seen_at(&items), vec![start + 10, start]);
     assert!(items.iter().all(|item| item.is_queued));
@@ -95,11 +85,30 @@ async fn the_feed_holds_events_and_uploads_newest_first() -> Result<()> {
     assert_eq!(event["id"], note.id.to_hex());
 
     let all = moderation::list_all(&core, Some(start + 10)).await?;
-    assert!(filter_relay(&all, &exempt).is_empty());
     assert_eq!(
         list_seen_at(&filter_relay(&all, &relay)),
         vec![start + 10, start]
     );
+    Ok(())
+}
+
+/// An admin's own relay is reviewed like any other until it is whitelisted.
+#[tokio::test]
+async fn the_feed_holds_items_on_relays_admins_own() -> Result<()> {
+    let core = core().await;
+    let start = day(2031, 6, 1);
+    let author = SecretKey::generate();
+    testing::insert_tenant(&core, &admin_pubkey(&core)).await;
+    let relay = create_relay(&core, &admin_pubkey(&core), "free").await?;
+
+    travel(&core, start);
+    save(&core, &relay, &[sign_event(&author, 1, "note", &[], start)]).await?;
+    upload(&core, &relay, "def", &author.public_key().to_hex()).await?;
+
+    let page = moderation::list_unmoderated(&core, Some(start)).await?;
+    assert_eq!(filter_relay(&page, &relay).len(), 2);
+    let all = moderation::list_all(&core, Some(start)).await?;
+    assert_eq!(filter_relay(&all, &relay).len(), 2);
     Ok(())
 }
 

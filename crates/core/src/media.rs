@@ -40,13 +40,8 @@ pub async fn keep_upload(
             )
             .await?;
             if recorded.is_new {
-                caravel_operations::moderation::commands::queue_blob(
-                    &mut *conn,
-                    &core.config,
-                    relay,
-                    sha256,
-                )
-                .await?;
+                caravel_operations::moderation::commands::queue_blob(&mut *conn, relay, sha256)
+                    .await?;
             }
             Ok::<_, Error>(recorded.blob)
         })
